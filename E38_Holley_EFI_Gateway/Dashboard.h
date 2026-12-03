@@ -18,7 +18,7 @@ struct ParameterReading
 
 struct DashboardState
 {
-  ParameterReading readings[8];
+  ParameterReading readings[9];
   bool ready = false;
   uint32_t can2Ok = 0;
   uint32_t can2Pending = 0;
@@ -85,18 +85,19 @@ const labels=[
  ['A/C request','','0x3D1 → 0x1E206001'],
  ['A/C high-side pressure','psi','0x3F9 → 0x1E20A001'],
  ['Outside air','°F','0x3F1 → 0x1E212001'],
+ ['Steering wheel angle','°','0x1E5 → 0x1E216001'],
  ['Park input','','0x1E52D000 / mask 0x1FFFF800'],
  ['Gear input','','0x1E4FD000 / mask 0x1FFFF800'],
  ['GM gear output','','0x1F5']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
- if(seen&&[1,2,5].includes(i))value=r.value?'On':'Off';
- if(seen&&i===7)value=r.value===0?(r.data[0]===15?'Park':'Neutral'):r.value===-1?'Reverse':'Gear '+r.value;
+ if(seen&&[1,2,6].includes(i))value=r.value?'On':'Off';
+ if(seen&&i===8)value=r.value===0?(r.data[0]===15?'Park':'Neutral'):r.value===-1?'Reverse':'Gear '+r.value;
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
- if(i<5)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
- if(i===7)result=r.result===0?'Queued':'Queue error '+r.result;
+ if(i<6)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+
  '</code></td><td class="'+(r.age>3000?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
  '</td><td>'+r.count+'</td><td>'+(seen?result:'—')+'</td></tr>';
@@ -107,8 +108,8 @@ async function refresh(){
   if(!response.ok)throw Error('HTTP '+response.status);
   const s=await response.json();
   document.getElementById('connection').textContent=s.ready?'Connected · Gateway running':'Connected · CAN initialization failed';
-  document.getElementById('gm').innerHTML=s.readings.slice(0,5).map((r,i)=>row(r,i)).join('');
-  document.getElementById('holley').innerHTML=s.readings.slice(5).map((r,i)=>row(r,i+5)).join('');
+  document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('');
+  document.getElementById('holley').innerHTML=s.readings.slice(6).map((r,i)=>row(r,i+6)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
    s.errors.toString(16).padStart(2,'0')+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
@@ -141,7 +142,7 @@ void serveDashboardStatus()
   json += ",\"can1Failures\":" + String(snapshot.can1Failures);
   json += ",\"missed\":" + String(snapshot.can1Missed);
   json += ",\"readings\":[";
-  for (unsigned i = 0; i < 8; ++i)
+  for (unsigned i = 0; i < 9; ++i)
   {
     const ParameterReading &r = snapshot.readings[i];
     if (i) json += ',';

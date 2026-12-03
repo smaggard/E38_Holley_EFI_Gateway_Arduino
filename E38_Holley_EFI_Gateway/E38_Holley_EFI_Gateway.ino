@@ -17,6 +17,7 @@ constexpr int Can2Miso = 13;
 constexpr uint32_t GmEngineStatus5 = 0x4D1;
 constexpr uint32_t GmEngineStatus2 = 0x3D1;
 constexpr uint32_t GmEngineStatus3 = 0x3F9;
+constexpr uint32_t GmSteeringWheelAngle = 0x1E5;
 constexpr uint32_t GmOutsideAir = 0x3F1;
 constexpr uint32_t GmTransmissionStatus2 = 0x1F5;
 
@@ -28,6 +29,7 @@ constexpr unsigned long HolleyAcKick = 0x1E206001UL;
 constexpr unsigned long HolleyAcPressure = 0x1E20A001UL;
 constexpr unsigned long HolleyReducedPower = 0x1E20E001UL;
 constexpr unsigned long HolleyOutsideAir = 0x1E212001UL;
+constexpr unsigned long HolleySteeringWheelAngle = 0x1E216001UL; // CAN Serial 1, Input #6
 constexpr unsigned long McpExtended = 0x80000000UL;
 constexpr unsigned long McpRemote = 0x40000000UL;
 
@@ -93,6 +95,7 @@ void sendHolleyFloat(unsigned long id, float value)
     case HolleyAcKick: index = 2; break;
     case HolleyAcPressure: index = 3; break;
     case HolleyOutsideAir: index = 4; break;
+    case HolleySteeringWheelAngle: index = 5; break;
     default: return;
   }
   recordParameter(index, value, data, sizeof(data), result);
@@ -121,6 +124,16 @@ void translateGmFrame(const twai_message_t &frame)
     case GmEngineStatus3:
       if (length >= 8)
         sendHolleyFloat(HolleyAcPressure, (data[7] * 14) / 6.895);
+      break;
+    case GmSteeringWheelAngle:
+      if (length >= 3 && !(data[0] & 0x80))
+      {
+        // GM sends a signed, big-endian 16-bit angle in sixteenths of a degree.
+        int32_t angleRaw = (uint16_t(data[1]) << 8) | data[2];
+        if (angleRaw >= 0x8000)
+          angleRaw -= 0x10000;
+        sendHolleyFloat(HolleySteeringWheelAngle, angleRaw / 16.0f);
+      }
       break;
     case GmOutsideAir:
       if (length >= 8)
@@ -161,7 +174,7 @@ void sendGmGear(double gear)
   const esp_err_t result = twai_transmit(&frame, 0);
   if (result != ESP_OK)
     ++can1TxFailures;
-  recordParameter(7, gear, frame.data, frame.data_length_code, result);
+  recordParameter(8, gear, frame.data, frame.data_length_code, result);
 }
 
 bool pollHolley()
@@ -190,7 +203,7 @@ bool pollHolley()
 
   // Match the Python listener's rounding to two decimal places.
   const double rounded = std::nearbyint(double(value) * 100.0) / 100.0;
-  recordParameter(id == HolleyPark ? 5 : 6, value, data, length, 0);
+  recordParameter(id == HolleyPark ? 6 : 7, value, data, length, 0);
   if (id == HolleyPark)
     parkFlag = rounded != 0;
   else

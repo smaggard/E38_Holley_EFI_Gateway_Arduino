@@ -18,7 +18,7 @@ Internet access. The Serial Monitor prints the dashboard address.
 Change the SSID and password constants at the top of `Dashboard.h` before
 uploading if desired. WiFi and WebServer come with the Arduino ESP32 core.
 
-The page refreshes about twice per second and displays all five GM-to-Holley
+The page refreshes about twice per second and displays all six GM-to-Holley
 parameters, Holley park and gear inputs, and the GM gear output. Rows include
 CAN IDs, data bytes, update counts, age, and the most recent transmit result.
 Park and gear input IDs are displayed as masked groups because the gateway
@@ -65,6 +65,22 @@ big-endian IEEE 754 float. Byte offsets are zero-based.
 | `0x3D1` | A/C kick | `0x1E206001` | Byte 4, bit 5 |
 | `0x3F9` | A/C high-side pressure (psi) | `0x1E20A001` | Byte 7 × 14 ÷ 6.895 |
 | `0x3F1` | Outside air (°F) | `0x1E212001` | (Byte 7 × 0.5 − 40) × 1.8 + 32 |
+| `0x1E5` | Steering wheel angle (degrees) | `0x1E216001` | Signed big-endian bytes 1–2 ÷ 16, when byte 0 bit 7 is clear |
+
+### Holley CAN I/O steering input
+
+Select CAN I/O Module, Input #6, and CAN Serial 1 in the Holley I/O ICF.
+Use the CAN bus connected to the gateway and configure the input to display
+signed degrees. Confirm Input #6 is free in your tune and verify the reading
+on the ECU before relying on it. The extended ID follows the gateway's
+existing CAN Serial 1 input assignments.
+
+GM GMW8762 (March 2011), pages 178–179 and 240, defines this signal.
+It is broadcast on the GM bus by the platform's EPS, steering angle sensor,
+or EBCM, depending on the vehicle. An E38-only bench may have no sender.
+Counterclockwise is positive. The gateway forwards each valid frame it
+receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
+frames stop, the dashboard ages the previous reading.
 
 ## CAN2 Holley to CAN1 GM
 
@@ -90,6 +106,17 @@ With an ACK-capable CAN interface on each bus, send standard `0x3D1` with
 payload `00 00 00 00 20` on CAN1. Expect extended `0x1E206001` with payload
 `3F 80 00 00` on CAN2. Send extended `0x1E4FD001` with payload
 `40 40 00 00` on CAN2. Expect the forward-gear 3 frame listed above on CAN1.
+
+For steering, inject standard `0x1E5` with the following CAN1 payloads and
+check extended `0x1E216001` (DLC 4) on CAN2. Verify the signed value in
+the dashboard and the Holley input.
+
+| CAN1 payload | Angle | CAN2 payload |
+|---|---|---|
+| `40 05 A0 00 00 00 00 00` | +90° | `42 B4 00 00` |
+| `40 FA 60 00 00 00 00 00` | −90° | `C2 B4 00 00` |
+| `C0 05 A0 00 00 00 00 00` | Invalid | No steering frame |
+| `40 05` | Truncated | No steering frame |
 
 Build verification was attempted with Arduino ESP32 core 3.3.12. Windows
 returned an Illegal System DLL Relocation error while launching the ESP32-S3
