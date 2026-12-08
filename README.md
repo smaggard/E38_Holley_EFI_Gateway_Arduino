@@ -82,6 +82,38 @@ Counterclockwise is positive. The gateway forwards each valid frame it
 receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
 frames stop, the dashboard ages the previous reading.
 
+## Holley airflow and crank power estimates
+
+The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,
+fuel flow, MAP, barometric pressure, and ECU Input #2 (Flex Fuel, 0–100%).
+Configure the AFR channel on the gasoline 14.7 scale and fuel flow as the
+uncompensated gasoline-referenced value in lb/hr. The model uses gasoline SG
+0.750 and ethanol SG 0.794 to correct fuel flow and derive blend stoichiometry
+by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
+
+| Estimated value | Holley CAN I/O channel | Extended frame ID |
+|---|---|---|
+| Crank torque (lb-ft) | CAN Serial 1, Input #7 | `0x1E21A001` |
+| Crank horsepower (hp) | CAN Serial 1, Input #8 | `0x1E21E001` |
+
+Select the two free channels in the Holley I/O ICF. The gateway sends
+big-endian floats at up to 10 Hz while all six source signals are valid and
+at most 500 ms old, and stops sending during zero fuel flow or stopped engine.
+These estimates are for display and logging. The dashboard also shows
+calculated airflow and measured post-rotor MAT. MAT is independent of the
+estimate.
+
+The 454 LS/Whipple model assumes 10.5 gross hp per lb/min of air, an 80 °F
+blower inlet, and 78% compressor efficiency. It subtracts modeled blower
+drive power using MAP divided by barometric pressure (pressure ratio floored
+at 1). Bypass recirculation and operating conditions can change the actual
+power draw. Validate the estimates against dyno data before relying on them.
+
+A bench vector with 6,887 rpm, gasoline-scale AFR 12.20, fuel flow
+845.8 lb/hr, E80, MAP 183.3336 kPa, and barometric pressure 101.3529 kPa
+should produce about 123.57 lb/min, 1,208 hp, and 921 lb-ft. Varying
+post-rotor MAT should only change its dashboard reading.
+
 ## CAN2 Holley to CAN1 GM
 
 CAN2 receives extended ID groups `0x1E52D000` (park) and `0x1E4FD000`

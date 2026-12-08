@@ -16,9 +16,18 @@ struct ParameterReading
   byte data[8]{};
 };
 
+enum DashboardPowerReading
+{
+  DashboardChargeTemperature = 9,
+  DashboardAirflow,
+  DashboardEstimatedTorque,
+  DashboardEstimatedPower,
+  DashboardReadingCount
+};
+
 struct DashboardState
 {
-  ParameterReading readings[9];
+  ParameterReading readings[DashboardReadingCount];
   bool ready = false;
   uint32_t can2Ok = 0;
   uint32_t can2Pending = 0;
@@ -45,7 +54,8 @@ void recordParameter(unsigned index, float value, const byte *data,
   ++reading.count;
   reading.result = result;
   reading.length = length;
-  memcpy(reading.data, data, length);
+  if (length)
+    memcpy(reading.data, data, length);
   portEXIT_CRITICAL(&dashboardLock);
 }
 
@@ -73,6 +83,10 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="holley"></tbody></table></div>
+<h2>Holley engine estimates</h2>
+<div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
+<th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
+<tbody id="estimates"></tbody></table></div>
 <p>Age measures the latest received input or transmit attempt. Amber marks values older than
 3 seconds. This dashboard timeout is independent of the Holley NODATA timeout.
 CAN2 pending means the library stopped waiting while the frame was still pending.
@@ -88,7 +102,11 @@ const labels=[
  ['Steering wheel angle','°','0x1E5 → 0x1E216001'],
  ['Park input','','0x1E52D000 / mask 0x1FFFF800'],
  ['Gear input','','0x1E4FD000 / mask 0x1FFFF800'],
- ['GM gear output','','0x1F5']];
+ ['GM gear output','','0x1F5'],
+ ['Post-rotor MAT','°F','0x1E079000'],
+ ['Estimated airflow','lb/min',''],
+ ['Estimated crank torque','lb-ft','0x1E21A001'],
+ ['Estimated crank horsepower','hp','0x1E21E001']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -96,7 +114,8 @@ function row(r,i){
  if(seen&&i===8)value=r.value===0?(r.data[0]===15?'Park':'Neutral'):r.value===-1?'Reverse':'Gear '+r.value;
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
- if(i<6)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i===10)result='Calculated';
+ if(i<6||i>=11)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+
  '</code></td><td class="'+(r.age>3000?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
@@ -109,7 +128,8 @@ async function refresh(){
   const s=await response.json();
   document.getElementById('connection').textContent=s.ready?'Connected · Gateway running':'Connected · CAN initialization failed';
   document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('');
-  document.getElementById('holley').innerHTML=s.readings.slice(6).map((r,i)=>row(r,i+6)).join('');
+  document.getElementById('holley').innerHTML=s.readings.slice(6,9).map((r,i)=>row(r,i+6)).join('');
+  document.getElementById('estimates').innerHTML=s.readings.slice(9).map((r,i)=>row(r,i+9)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
    s.errors.toString(16).padStart(2,'0')+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
@@ -142,7 +162,7 @@ void serveDashboardStatus()
   json += ",\"can1Failures\":" + String(snapshot.can1Failures);
   json += ",\"missed\":" + String(snapshot.can1Missed);
   json += ",\"readings\":[";
-  for (unsigned i = 0; i < 9; ++i)
+  for (unsigned i = 0; i < DashboardReadingCount; ++i)
   {
     const ParameterReading &r = snapshot.readings[i];
     if (i) json += ',';

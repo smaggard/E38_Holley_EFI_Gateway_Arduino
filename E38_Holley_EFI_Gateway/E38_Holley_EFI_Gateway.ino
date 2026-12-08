@@ -30,6 +30,16 @@ constexpr unsigned long HolleyAcPressure = 0x1E20A001UL;
 constexpr unsigned long HolleyReducedPower = 0x1E20E001UL;
 constexpr unsigned long HolleyOutsideAir = 0x1E212001UL;
 constexpr unsigned long HolleySteeringWheelAngle = 0x1E216001UL; // CAN Serial 1, Input #6
+constexpr unsigned long HolleyEstimatedTorque = 0x1E21A001UL; // CAN Serial 1, Input #7
+constexpr unsigned long HolleyEstimatedPower = 0x1E21E001UL; // CAN Serial 1, Input #8
+constexpr unsigned long HolleyRpm = 0x1E005000UL;
+constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
+constexpr unsigned long HolleyFuelFlow = 0x1E045000UL;
+constexpr unsigned long HolleyMap = 0x1E071000UL;
+constexpr unsigned long HolleyMat = 0x1E079000UL;
+constexpr unsigned long HolleyBaro = 0x1E081000UL;
+constexpr unsigned long HolleyFlexFuel = 0x1E4AD000UL; // ECU's Input #2, ethanol %
+constexpr unsigned long HolleyTelemetryFilterMask = 0x1FFA7800UL;
 constexpr unsigned long McpExtended = 0x80000000UL;
 constexpr unsigned long McpRemote = 0x40000000UL;
 
@@ -41,6 +51,20 @@ bool parkFlag = true;
 uint32_t can1TxFailures = 0;
 uint32_t can2TxFailures = 0;
 
+struct HolleySample
+{
+  float value = 0;
+  uint32_t receivedAt = 0;
+  bool valid = false;
+
+  bool fresh(uint32_t now) const
+  {
+    return valid && now - receivedAt <= 500;
+  }
+};
+
+HolleySample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+
 bool setupCan2()
 {
   can2Spi.begin(Can2Sck, Can2Miso, Can2Mosi, Can2Cs);
@@ -48,15 +72,19 @@ bool setupCan2()
     return false;
 
   if (can2.init_Mask(0, 1, HolleyMask) != CAN_OK ||
-      can2.init_Mask(1, 1, HolleyMask) != CAN_OK)
+      can2.init_Mask(1, 1, HolleyTelemetryFilterMask) != CAN_OK)
     return false;
 
-  // Duplicate both IDs across both filter banks so either RX buffer can
-  // accept either input. The software check also enforces extended data frames.
+  // Reserve RXB0 for gear and park. Four RXB1 filters cover telemetry;
+  // pollHolley checks the full message group after hardware filtering.
+  const unsigned long filterIds[] = {
+    HolleyGear, HolleyPark,
+    HolleyRpm & HolleyTelemetryFilterMask, HolleyAfrAverage & HolleyTelemetryFilterMask,
+    HolleyFlexFuel & HolleyTelemetryFilterMask, HolleyBaro & HolleyTelemetryFilterMask
+  };
   for (byte filter = 0; filter < 6; ++filter)
   {
-    const unsigned long id = (filter % 2 == 0) ? HolleyGear : HolleyPark;
-    if (can2.init_Filt(filter, 1, id) != CAN_OK)
+    if (can2.init_Filt(filter, 1, filterIds[filter]) != CAN_OK)
       return false;
   }
 
@@ -96,6 +124,8 @@ void sendHolleyFloat(unsigned long id, float value)
     case HolleyAcPressure: index = 3; break;
     case HolleyOutsideAir: index = 4; break;
     case HolleySteeringWheelAngle: index = 5; break;
+    case HolleyEstimatedTorque: index = DashboardEstimatedTorque; break;
+    case HolleyEstimatedPower: index = DashboardEstimatedPower; break;
     default: return;
   }
   recordParameter(index, value, data, sizeof(data), result);
@@ -177,6 +207,81 @@ void sendGmGear(double gear)
   recordParameter(8, gear, frame.data, frame.data_length_code, result);
 }
 
+void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte length)
+{
+  HolleySample *sample;
+  float minimum;
+  float maximum;
+  switch (id)
+  {
+    case HolleyRpm: sample = &engineRpm; minimum = 0; maximum = 20000; break;
+    case HolleyAfrAverage: sample = &averageAfr; minimum = 2; maximum = 20; break;
+    case HolleyFuelFlow: sample = &fuelFlow; minimum = 0; maximum = 2000; break;
+    case HolleyMap: sample = &manifoldPressure; minimum = 0; maximum = 999; break;
+    case HolleyBaro: sample = &barometricPressure; minimum = 0; maximum = 110; break;
+    case HolleyFlexFuel: sample = &ethanolPercent; minimum = 0; maximum = 100; break;
+    case HolleyMat:
+      if (length == 8 && data[7] == 0 && value >= -40 && value <= 260)
+        recordParameter(DashboardChargeTemperature, value, data, length, 0);
+      return;
+    default: return;
+  }
+  if (length != 8)
+  {
+    sample->valid = false;
+    return;
+  }
+
+  const byte status = data[7];
+  const bool statusOk = status == 0 || (id == HolleyRpm && status == 33) ||
+                        (id == HolleyAfrAverage && status == 4);
+  sample->valid = statusOk && std::isfinite(value) && value >= minimum && value <= maximum;
+  if (sample->valid)
+  {
+    sample->value = value;
+    sample->receivedAt = millis();
+  }
+}
+
+void publishPowerEstimate(uint32_t now)
+{
+  static uint32_t lastPublish = 0;
+  if (now - lastPublish < 100 || !engineRpm.fresh(now) || !averageAfr.fresh(now) ||
+      !fuelFlow.fresh(now) || !manifoldPressure.fresh(now) ||
+      !barometricPressure.fresh(now) || !ethanolPercent.fresh(now) ||
+      engineRpm.value <= 0 || fuelFlow.value <= 0 ||
+      manifoldPressure.value <= 0 || barometricPressure.value <= 0)
+    return;
+
+  constexpr float gasolineSg = 0.750f;
+  constexpr float ethanolSg = 0.794f;
+  constexpr float gasolineStoich = 14.7f;
+  constexpr float ethanolStoich = 9.0f;
+  constexpr float hpPerLbMin = 10.5f;
+  // 80 F inlet, 78% compression efficiency. MAT is measured after the rotors.
+  constexpr float blowerCoefficient = 3.91631f;
+
+  const float ethanolVolume = ethanolPercent.value / 100.0f;
+  const float blendSg = gasolineSg * (1.0f - ethanolVolume) + ethanolSg * ethanolVolume;
+  const float ethanolMass = ethanolSg * ethanolVolume / blendSg;
+  const float blendStoich = gasolineStoich * (1.0f - ethanolMass) + ethanolStoich * ethanolMass;
+  const float lambda = averageAfr.value / gasolineStoich;
+  const float correctedFuelFlow = fuelFlow.value * blendSg / gasolineSg;
+  const float airflow = correctedFuelFlow * lambda * blendStoich / 60.0f;
+  const float pressureRatio = std::fmax(1.0f, manifoldPressure.value / barometricPressure.value);
+  const float blowerHp = airflow * blowerCoefficient * (std::pow(pressureRatio, 0.286f) - 1.0f);
+  const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp);
+  const float engineTorque = engineHp * 5252.0f / engineRpm.value;
+
+  if (!std::isfinite(engineTorque))
+    return;
+
+  lastPublish = now;
+  recordParameter(DashboardAirflow, airflow, nullptr, 0, 0);
+  sendHolleyFloat(HolleyEstimatedTorque, engineTorque);
+  sendHolleyFloat(HolleyEstimatedPower, engineHp);
+}
+
 bool pollHolley()
 {
   unsigned long rawId;
@@ -191,13 +296,15 @@ bool pollHolley()
     return true;
 
   const unsigned long id = rawId & HolleyMask;
-  if (id != HolleyPark && id != HolleyGear)
-    return true;
-
   const uint32_t bits = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
                         (uint32_t(data[2]) << 8) | uint32_t(data[3]);
   float value;
   memcpy(&value, &bits, sizeof(value));
+  if (id != HolleyPark && id != HolleyGear)
+  {
+    recordHolleyTelemetry(id, value, data, length);
+    return true;
+  }
   if (!std::isfinite(value))
     return true;
 
@@ -272,6 +379,7 @@ void loop()
   static uint32_t lastYield = millis();
   static uint32_t lastReport = lastYield;
   const uint32_t now = millis();
+  publishPowerEstimate(now);
   if (now - lastReport >= 1000)
   {
     lastReport = now;
