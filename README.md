@@ -99,6 +99,8 @@ by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
 Select the two free channels in the Holley I/O ICF. The gateway sends
 big-endian floats at up to 50 Hz while all six source signals are valid and
 at most 500 ms old, and stops sending during zero fuel flow or stopped engine.
+Incoming Holley status bytes 1–20 and 32 are rejected. Other status codes
+are accepted, with the normal frame length, range, and freshness checks.
 Each Holley output CAN ID has a minimum 20 ms interval between transmit
 attempts. If multiple updates arrive before the next attempt, the gateway
 keeps the latest. These estimates are for display and logging. The dashboard also shows

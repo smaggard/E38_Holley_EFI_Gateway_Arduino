@@ -65,6 +65,27 @@ struct HolleySample
 
 HolleySample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
 
+struct HolleyTelemetryChannel
+{
+  unsigned long id;
+  unsigned dashboardIndex;
+  HolleySample *sample; // Null for display-only telemetry.
+  PowerPublicationState blockedState;
+  float minimum;
+  float maximum;
+};
+
+// Required channels are checked in this order when reporting a publish blocker.
+constexpr HolleyTelemetryChannel holleyTelemetry[] = {
+  {HolleyRpm, DashboardRpm, &engineRpm, PowerPublicationState::Rpm, 0, 20000},
+  {HolleyAfrAverage, DashboardAfr, &averageAfr, PowerPublicationState::Afr, 2, 20},
+  {HolleyFuelFlow, DashboardFuelFlow, &fuelFlow, PowerPublicationState::FuelFlow, 0, 2000},
+  {HolleyMap, DashboardMap, &manifoldPressure, PowerPublicationState::Map, 0, 999},
+  {HolleyBaro, DashboardBaro, &barometricPressure, PowerPublicationState::Baro, 0, 110},
+  {HolleyFlexFuel, DashboardEthanol, &ethanolPercent, PowerPublicationState::Ethanol, 0, 100},
+  {HolleyMat, DashboardChargeTemperature, nullptr, PowerPublicationState::Waiting, -40, 260}
+};
+
 bool setupCan2()
 {
   can2Spi.begin(Can2Sck, Can2Miso, Can2Mosi, Can2Cs);
@@ -251,41 +272,38 @@ void sendGmGear(double gear)
   recordParameter(8, gear, frame.data, frame.data_length_code, result);
 }
 
+bool isHolleyStatusValid(byte status)
+{
+  return (status == 0 || status > 20) && status != 32;
+}
+
 void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte length)
 {
-  HolleySample *sample;
-  unsigned index;
-  float minimum;
-  float maximum;
-  switch (id)
+  for (const HolleyTelemetryChannel &channel : holleyTelemetry)
   {
-    case HolleyRpm: index = DashboardRpm; sample = &engineRpm; minimum = 0; maximum = 20000; break;
-    case HolleyAfrAverage: index = DashboardAfr; sample = &averageAfr; minimum = 2; maximum = 20; break;
-    case HolleyFuelFlow: index = DashboardFuelFlow; sample = &fuelFlow; minimum = 0; maximum = 2000; break;
-    case HolleyMap: index = DashboardMap; sample = &manifoldPressure; minimum = 0; maximum = 999; break;
-    case HolleyBaro: index = DashboardBaro; sample = &barometricPressure; minimum = 0; maximum = 110; break;
-    case HolleyFlexFuel: index = DashboardEthanol; sample = &ethanolPercent; minimum = 0; maximum = 100; break;
-    case HolleyMat:
-      index = DashboardChargeTemperature; sample = nullptr; minimum = -40; maximum = 260;
-      break;
-    default: return;
-  }
-  const byte status = length == 8 ? data[7] : 0;
-  const bool statusOk = status == 0 || (id == HolleyRpm && status == 33) ||
-                        (id == HolleyAfrAverage && status == 4);
-  const bool valueOk = std::isfinite(value) && value >= minimum && value <= maximum;
-  const int result = length != 8 ? DashboardBadLength :
-                     !statusOk ? DashboardBadStatus :
-                     !valueOk ? DashboardBadValue : DashboardSampleOk;
-  recordParameter(index, std::isfinite(value) ? value : 0.0f, data, length, result);
-  if (sample)
-  {
-    sample->valid = result == DashboardSampleOk;
-    if (sample->valid)
+    if (channel.id != id)
+      continue;
+
+    const bool finite = std::isfinite(value);
+    DashboardSampleResult result = DashboardSampleOk;
+    if (length != 8)
+      result = DashboardBadLength;
+    else if (!isHolleyStatusValid(data[7]))
+      result = DashboardBadStatus;
+    else if (!finite || value < channel.minimum || value > channel.maximum)
+      result = DashboardBadValue;
+
+    recordParameter(channel.dashboardIndex, finite ? value : 0.0f, data, length, result);
+    if (channel.sample)
     {
-      sample->value = value;
-      sample->receivedAt = millis();
+      channel.sample->valid = result == DashboardSampleOk;
+      if (channel.sample->valid)
+      {
+        channel.sample->value = value;
+        channel.sample->receivedAt = millis();
+      }
     }
+    return;
   }
 }
 
@@ -303,12 +321,11 @@ void setPowerPublicationState(PowerPublicationState state)
 
 PowerPublicationState checkPowerInputs(uint32_t now)
 {
-  if (!engineRpm.fresh(now)) return PowerPublicationState::Rpm;
-  if (!averageAfr.fresh(now)) return PowerPublicationState::Afr;
-  if (!fuelFlow.fresh(now)) return PowerPublicationState::FuelFlow;
-  if (!manifoldPressure.fresh(now)) return PowerPublicationState::Map;
-  if (!barometricPressure.fresh(now)) return PowerPublicationState::Baro;
-  if (!ethanolPercent.fresh(now)) return PowerPublicationState::Ethanol;
+  for (const HolleyTelemetryChannel &channel : holleyTelemetry)
+  {
+    if (channel.sample && !channel.sample->fresh(now))
+      return channel.blockedState;
+  }
   if (engineRpm.value <= 0 || fuelFlow.value <= 0 ||
       manifoldPressure.value <= 0 || barometricPressure.value <= 0)
     return PowerPublicationState::ZeroInput;
@@ -387,7 +404,8 @@ bool pollHolley()
     recordHolleyTelemetry(id, value, data, length);
     return true;
   }
-  if (length < 4 || length > 8 || !std::isfinite(value))
+  if (length < 4 || length > 8 || !std::isfinite(value) ||
+      (length == 8 && !isHolleyStatusValid(data[7])))
     return true;
 
   // Match the Python listener's rounding to two decimal places.
@@ -441,6 +459,38 @@ void setup()
   Serial.println("Gateway ready: CAN1 GM 500 kbps, CAN2 Holley 1 Mbps");
 }
 
+void reportCanStatus(uint32_t now)
+{
+  static uint32_t lastReport = now;
+  if (now - lastReport < 1000)
+    return;
+
+  lastReport = now;
+  twai_status_info_t status{};
+  twai_get_status_info(&status);
+  const byte tec = can2.errorCountTX();
+  const byte errors = can2.getError();
+  portENTER_CRITICAL(&dashboardLock);
+  dashboard.can1Failures = can1TxFailures;
+  dashboard.can1Missed = status.rx_missed_count;
+  dashboard.tec = tec;
+  dashboard.errors = errors;
+  portEXIT_CRITICAL(&dashboardLock);
+  static uint32_t lastCan1Failures = 0;
+  static uint32_t lastCan2Failures = 0;
+  static uint32_t lastCan1Missed = 0;
+  if (can1TxFailures != lastCan1Failures || can2TxFailures != lastCan2Failures ||
+      status.rx_missed_count != lastCan1Missed)
+  {
+    Serial.printf("TX failures CAN1=%lu CAN2=%lu, CAN1 RX missed=%lu\n",
+                  (unsigned long)can1TxFailures, (unsigned long)can2TxFailures,
+                  (unsigned long)status.rx_missed_count);
+    lastCan1Failures = can1TxFailures;
+    lastCan2Failures = can2TxFailures;
+    lastCan1Missed = status.rx_missed_count;
+  }
+}
+
 void loop()
 {
   if (!gatewayReady)
@@ -459,38 +509,11 @@ void loop()
   }
 
   static uint32_t lastYield = millis();
-  static uint32_t lastReport = lastYield;
   const uint32_t now = millis();
   publishPowerEstimate(now);
   if (serviceHolleyOutput())
     didWork = true;
-  if (now - lastReport >= 1000)
-  {
-    lastReport = now;
-    twai_status_info_t status{};
-    twai_get_status_info(&status);
-    const byte tec = can2.errorCountTX();
-    const byte errors = can2.getError();
-    portENTER_CRITICAL(&dashboardLock);
-    dashboard.can1Failures = can1TxFailures;
-    dashboard.can1Missed = status.rx_missed_count;
-    dashboard.tec = tec;
-    dashboard.errors = errors;
-    portEXIT_CRITICAL(&dashboardLock);
-    static uint32_t lastCan1Failures = 0;
-    static uint32_t lastCan2Failures = 0;
-    static uint32_t lastCan1Missed = 0;
-    if (can1TxFailures != lastCan1Failures || can2TxFailures != lastCan2Failures ||
-        status.rx_missed_count != lastCan1Missed)
-    {
-      Serial.printf("TX failures CAN1=%lu CAN2=%lu, CAN1 RX missed=%lu\n",
-                    (unsigned long)can1TxFailures, (unsigned long)can2TxFailures,
-                    (unsigned long)status.rx_missed_count);
-      lastCan1Failures = can1TxFailures;
-      lastCan2Failures = can2TxFailures;
-      lastCan1Missed = status.rx_missed_count;
-    }
-  }
+  reportCanStatus(now);
 
   if (!didWork || now - lastYield >= 10)
   {
