@@ -22,13 +22,33 @@ enum DashboardPowerReading
   DashboardAirflow,
   DashboardEstimatedTorque,
   DashboardEstimatedPower,
+  DashboardRpm,
+  DashboardAfr,
+  DashboardFuelFlow,
+  DashboardMap,
+  DashboardBaro,
+  DashboardEthanol,
   DashboardReadingCount
+};
+
+enum DashboardSampleResult
+{
+  DashboardSampleOk,
+  DashboardBadLength,
+  DashboardBadStatus,
+  DashboardBadValue
+};
+
+enum class PowerPublicationState : byte
+{
+  Waiting, Rpm, Afr, FuelFlow, Map, Baro, Ethanol, ZeroInput, InvalidEstimate, Sending
 };
 
 struct DashboardState
 {
   ParameterReading readings[DashboardReadingCount];
   bool ready = false;
+  PowerPublicationState powerPublication = PowerPublicationState::Waiting;
   uint32_t can2Ok = 0;
   uint32_t can2Pending = 0;
   uint32_t can2NoBuffer = 0;
@@ -46,6 +66,7 @@ WebServer dashboardServer(80);
 void recordParameter(unsigned index, float value, const byte *data,
                      byte length, int result)
 {
+  length = length <= 8 ? length : 8;
   const uint32_t now = millis();
   portENTER_CRITICAL(&dashboardLock);
   ParameterReading &reading = dashboard.readings[index];
@@ -84,9 +105,16 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="holley"></tbody></table></div>
 <h2>Holley engine estimates</h2>
+<p id="powerPublication">Waiting for publisher status…</p>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="estimates"></tbody></table></div>
+<h2>Holley estimate inputs</h2>
+<div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
+<th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
+<tbody id="estimateInputs"></tbody></table></div>
+<p>All six inputs must be valid and no more than 500 ms old. Start the engine and
+wait for the wideband to warm up before checking the estimates.</p>
 <p>Age measures the latest received input or transmit attempt. Amber marks values older than
 3 seconds. This dashboard timeout is independent of the Holley NODATA timeout.
 CAN2 pending means the library stopped waiting while the frame was still pending.
@@ -106,7 +134,13 @@ const labels=[
  ['Post-rotor MAT','°F','0x1E079000'],
  ['Estimated airflow','lb/min',''],
  ['Estimated crank torque','lb-ft','0x1E21A001'],
- ['Estimated crank horsepower','hp','0x1E21E001']];
+ ['Estimated crank horsepower','hp','0x1E21E001'],
+ ['Engine RPM','rpm','0x1E005000'],
+ ['Average AFR','','0x1E021000'],
+ ['Fuel flow','lb/hr','0x1E045000'],
+ ['MAP','kPa','0x1E071000'],
+ ['Barometric pressure','kPa','0x1E081000'],
+ ['Flex Fuel (ECU Input #2)','%','0x1E4AD000']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -115,10 +149,20 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i>=11)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
+ const telemetry=i===9||i>=13;
+ if(telemetry){
+  if(r.result!==0)value='—';
+  if(r.result===1)result='Unexpected frame length';
+  else if(r.result===2)result='Rejected status '+r.data[7];
+  else if(r.result===3)result='Invalid value';
+  else if(i>=13&&r.age>500)result='Stale';
+  else if([13,15,16,17].includes(i)&&r.value===0)result='Waiting for nonzero value';
+  else result='Valid (status '+r.data[7]+')';
+ }
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+
- '</code></td><td class="'+(r.age>3000?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
+ '</code></td><td class="'+(r.age>(i>=13?500:3000)?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
  '</td><td>'+r.count+'</td><td>'+(seen?result:'—')+'</td></tr>';
 }
 async function refresh(){
@@ -129,7 +173,13 @@ async function refresh(){
   document.getElementById('connection').textContent=s.ready?'Connected · Gateway running':'Connected · CAN initialization failed';
   document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('');
   document.getElementById('holley').innerHTML=s.readings.slice(6,9).map((r,i)=>row(r,i+6)).join('');
-  document.getElementById('estimates').innerHTML=s.readings.slice(9).map((r,i)=>row(r,i+9)).join('');
+  const publicationStates=['Waiting for publisher','Blocked by RPM','Blocked by average AFR',
+   'Blocked by fuel flow','Blocked by MAP','Blocked by barometric pressure','Blocked by ethanol %',
+   'Blocked by zero RPM, fuel flow, MAP, or barometric pressure',
+   'Blocked by a non-finite estimate','Publishing at up to 50 Hz'];
+  document.getElementById('powerPublication').textContent=publicationStates[s.powerPublication]||'Publisher status unavailable';
+  document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
+  document.getElementById('estimateInputs').innerHTML=s.readings.slice(13).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
    s.errors.toString(16).padStart(2,'0')+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
@@ -153,6 +203,7 @@ void serveDashboardStatus()
   json.reserve(2500);
   json = "{\"ready\":";
   json += snapshot.ready ? "true" : "false";
+  json += ",\"powerPublication\":" + String(static_cast<unsigned>(snapshot.powerPublication));
   json += ",\"ok\":" + String(snapshot.can2Ok);
   json += ",\"pending\":" + String(snapshot.can2Pending);
   json += ",\"noBuffer\":" + String(snapshot.can2NoBuffer);

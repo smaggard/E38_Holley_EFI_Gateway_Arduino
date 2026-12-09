@@ -91,44 +91,88 @@ bool setupCan2()
   return can2.setMode(MCP_NORMAL) == CAN_OK;
 }
 
-void sendHolleyFloat(unsigned long id, float value)
-{
-  static_assert(sizeof(float) == sizeof(uint32_t), "Holley needs 32-bit float");
-  uint32_t bits;
-  memcpy(&bits, &value, sizeof(bits));
-  byte data[] = {
-    static_cast<byte>(bits >> 24),
-    static_cast<byte>(bits >> 16),
-    static_cast<byte>(bits >> 8),
-    static_cast<byte>(bits)
-  };
+// Limit transmit attempts per CAN ID. A newer value replaces a pending one.
+constexpr uint32_t HolleyMinSendIntervalUs = 20000;
 
-  const byte result = can2.sendMsgBuf(id, 1, sizeof(data), data);
-  if (result != CAN_OK)
-    ++can2TxFailures;
-  portENTER_CRITICAL(&dashboardLock);
-  switch (result)
+struct HolleyOutput
+{
+  unsigned long id;
+  unsigned dashboardIndex;
+  float value;
+  uint32_t lastAttemptUs;
+  bool attempted;
+  bool pending;
+};
+
+HolleyOutput holleyOutputs[] = {
+  {HolleyFuelLevel, 0},
+  {HolleyReducedPower, 1},
+  {HolleyAcKick, 2},
+  {HolleyAcPressure, 3},
+  {HolleyOutsideAir, 4},
+  {HolleySteeringWheelAngle, 5},
+  {HolleyEstimatedTorque, 11},
+  {HolleyEstimatedPower, 12}
+};
+
+void queueHolleyFloat(unsigned long id, float value)
+{
+  for (HolleyOutput &output : holleyOutputs)
   {
-    case CAN_OK: ++dashboard.can2Ok; break;
-    case CAN_SENDMSGTIMEOUT: ++dashboard.can2Pending; break;
-    case CAN_GETTXBFTIMEOUT: ++dashboard.can2NoBuffer; break;
-    default: ++dashboard.can2Other; break;
+    if (output.id == id)
+    {
+      output.value = value;
+      output.pending = true;
+      return;
+    }
   }
-  portEXIT_CRITICAL(&dashboardLock);
-  unsigned index;
-  switch (id)
+}
+
+bool serviceHolleyOutput()
+{
+  // Send at most one frame per loop so both receive paths get serviced
+  // between transmit attempts, even when several channels become due.
+  constexpr unsigned outputCount = sizeof(holleyOutputs) / sizeof(holleyOutputs[0]);
+  static unsigned next = 0;
+  for (unsigned scanned = 0; scanned < outputCount; ++scanned)
   {
-    case HolleyFuelLevel: index = 0; break;
-    case HolleyReducedPower: index = 1; break;
-    case HolleyAcKick: index = 2; break;
-    case HolleyAcPressure: index = 3; break;
-    case HolleyOutsideAir: index = 4; break;
-    case HolleySteeringWheelAngle: index = 5; break;
-    case HolleyEstimatedTorque: index = DashboardEstimatedTorque; break;
-    case HolleyEstimatedPower: index = DashboardEstimatedPower; break;
-    default: return;
+    HolleyOutput &output = holleyOutputs[next];
+    next = (next + 1) % outputCount;
+    const uint32_t now = micros();
+    if (!output.pending ||
+        (output.attempted && now - output.lastAttemptUs < HolleyMinSendIntervalUs))
+      continue;
+
+    const float value = output.value;
+    output.pending = false;
+    output.attempted = true;
+    output.lastAttemptUs = now;
+    static_assert(sizeof(float) == sizeof(uint32_t), "Holley needs 32-bit float");
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    byte data[] = {
+      static_cast<byte>(bits >> 24),
+      static_cast<byte>(bits >> 16),
+      static_cast<byte>(bits >> 8),
+      static_cast<byte>(bits)
+    };
+  
+    const byte result = can2.sendMsgBuf(output.id, 1, sizeof(data), data);
+    if (result != CAN_OK)
+      ++can2TxFailures;
+    portENTER_CRITICAL(&dashboardLock);
+    switch (result)
+    {
+      case CAN_OK: ++dashboard.can2Ok; break;
+      case CAN_SENDMSGTIMEOUT: ++dashboard.can2Pending; break;
+      case CAN_GETTXBFTIMEOUT: ++dashboard.can2NoBuffer; break;
+      default: ++dashboard.can2Other; break;
+    }
+    portEXIT_CRITICAL(&dashboardLock);
+    recordParameter(output.dashboardIndex, value, data, sizeof(data), result);
+    return true;
   }
-  recordParameter(index, value, data, sizeof(data), result);
+  return false;
 }
 
 void translateGmFrame(const twai_message_t &frame)
@@ -143,17 +187,17 @@ void translateGmFrame(const twai_message_t &frame)
     case GmEngineStatus5:
       if (length >= 6)
       {
-        sendHolleyFloat(HolleyFuelLevel, data[5] * 0.392157);
-        sendHolleyFloat(HolleyReducedPower, (data[3] >> 7) & 1);
+        queueHolleyFloat(HolleyFuelLevel, data[5] * 0.392157);
+        queueHolleyFloat(HolleyReducedPower, (data[3] >> 7) & 1);
       }
       break;
     case GmEngineStatus2:
       if (length >= 5)
-        sendHolleyFloat(HolleyAcKick, (data[4] >> 5) & 1);
+        queueHolleyFloat(HolleyAcKick, (data[4] >> 5) & 1);
       break;
     case GmEngineStatus3:
       if (length >= 8)
-        sendHolleyFloat(HolleyAcPressure, (data[7] * 14) / 6.895);
+        queueHolleyFloat(HolleyAcPressure, (data[7] * 14) / 6.895);
       break;
     case GmSteeringWheelAngle:
       if (length >= 3 && !(data[0] & 0x80))
@@ -162,12 +206,12 @@ void translateGmFrame(const twai_message_t &frame)
         int32_t angleRaw = (uint16_t(data[1]) << 8) | data[2];
         if (angleRaw >= 0x8000)
           angleRaw -= 0x10000;
-        sendHolleyFloat(HolleySteeringWheelAngle, angleRaw / 16.0f);
+        queueHolleyFloat(HolleySteeringWheelAngle, angleRaw / 16.0f);
       }
       break;
     case GmOutsideAir:
       if (length >= 8)
-        sendHolleyFloat(HolleyOutsideAir, ((data[7] * 0.5 - 40) * 1.8) + 32);
+        queueHolleyFloat(HolleyOutsideAir, ((data[7] * 0.5 - 40) * 1.8) + 32);
       break;
   }
 }
@@ -210,47 +254,81 @@ void sendGmGear(double gear)
 void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte length)
 {
   HolleySample *sample;
+  unsigned index;
   float minimum;
   float maximum;
   switch (id)
   {
-    case HolleyRpm: sample = &engineRpm; minimum = 0; maximum = 20000; break;
-    case HolleyAfrAverage: sample = &averageAfr; minimum = 2; maximum = 20; break;
-    case HolleyFuelFlow: sample = &fuelFlow; minimum = 0; maximum = 2000; break;
-    case HolleyMap: sample = &manifoldPressure; minimum = 0; maximum = 999; break;
-    case HolleyBaro: sample = &barometricPressure; minimum = 0; maximum = 110; break;
-    case HolleyFlexFuel: sample = &ethanolPercent; minimum = 0; maximum = 100; break;
+    case HolleyRpm: index = DashboardRpm; sample = &engineRpm; minimum = 0; maximum = 20000; break;
+    case HolleyAfrAverage: index = DashboardAfr; sample = &averageAfr; minimum = 2; maximum = 20; break;
+    case HolleyFuelFlow: index = DashboardFuelFlow; sample = &fuelFlow; minimum = 0; maximum = 2000; break;
+    case HolleyMap: index = DashboardMap; sample = &manifoldPressure; minimum = 0; maximum = 999; break;
+    case HolleyBaro: index = DashboardBaro; sample = &barometricPressure; minimum = 0; maximum = 110; break;
+    case HolleyFlexFuel: index = DashboardEthanol; sample = &ethanolPercent; minimum = 0; maximum = 100; break;
     case HolleyMat:
-      if (length == 8 && data[7] == 0 && value >= -40 && value <= 260)
-        recordParameter(DashboardChargeTemperature, value, data, length, 0);
-      return;
+      index = DashboardChargeTemperature; sample = nullptr; minimum = -40; maximum = 260;
+      break;
     default: return;
   }
-  if (length != 8)
-  {
-    sample->valid = false;
-    return;
-  }
-
-  const byte status = data[7];
+  const byte status = length == 8 ? data[7] : 0;
   const bool statusOk = status == 0 || (id == HolleyRpm && status == 33) ||
                         (id == HolleyAfrAverage && status == 4);
-  sample->valid = statusOk && std::isfinite(value) && value >= minimum && value <= maximum;
-  if (sample->valid)
+  const bool valueOk = std::isfinite(value) && value >= minimum && value <= maximum;
+  const int result = length != 8 ? DashboardBadLength :
+                     !statusOk ? DashboardBadStatus :
+                     !valueOk ? DashboardBadValue : DashboardSampleOk;
+  recordParameter(index, std::isfinite(value) ? value : 0.0f, data, length, result);
+  if (sample)
   {
-    sample->value = value;
-    sample->receivedAt = millis();
+    sample->valid = result == DashboardSampleOk;
+    if (sample->valid)
+    {
+      sample->value = value;
+      sample->receivedAt = millis();
+    }
   }
+}
+
+void setPowerPublicationState(PowerPublicationState state)
+{
+  static PowerPublicationState lastState = PowerPublicationState::Waiting;
+  if (state == lastState)
+    return;
+
+  lastState = state;
+  portENTER_CRITICAL(&dashboardLock);
+  dashboard.powerPublication = state;
+  portEXIT_CRITICAL(&dashboardLock);
+}
+
+PowerPublicationState checkPowerInputs(uint32_t now)
+{
+  if (!engineRpm.fresh(now)) return PowerPublicationState::Rpm;
+  if (!averageAfr.fresh(now)) return PowerPublicationState::Afr;
+  if (!fuelFlow.fresh(now)) return PowerPublicationState::FuelFlow;
+  if (!manifoldPressure.fresh(now)) return PowerPublicationState::Map;
+  if (!barometricPressure.fresh(now)) return PowerPublicationState::Baro;
+  if (!ethanolPercent.fresh(now)) return PowerPublicationState::Ethanol;
+  if (engineRpm.value <= 0 || fuelFlow.value <= 0 ||
+      manifoldPressure.value <= 0 || barometricPressure.value <= 0)
+    return PowerPublicationState::ZeroInput;
+  return PowerPublicationState::Sending;
 }
 
 void publishPowerEstimate(uint32_t now)
 {
   static uint32_t lastPublish = 0;
-  if (now - lastPublish < 100 || !engineRpm.fresh(now) || !averageAfr.fresh(now) ||
-      !fuelFlow.fresh(now) || !manifoldPressure.fresh(now) ||
-      !barometricPressure.fresh(now) || !ethanolPercent.fresh(now) ||
-      engineRpm.value <= 0 || fuelFlow.value <= 0 ||
-      manifoldPressure.value <= 0 || barometricPressure.value <= 0)
+  const PowerPublicationState state = checkPowerInputs(now);
+  if (state != PowerPublicationState::Sending)
+  {
+    // Drop queued estimates if a source goes invalid before they are sent.
+    for (HolleyOutput &output : holleyOutputs)
+      if (output.id == HolleyEstimatedTorque || output.id == HolleyEstimatedPower)
+        output.pending = false;
+    setPowerPublicationState(state);
+    return;
+  }
+  if (now - lastPublish < HolleyMinSendIntervalUs / 1000)
     return;
 
   constexpr float gasolineSg = 0.750f;
@@ -273,13 +351,17 @@ void publishPowerEstimate(uint32_t now)
   const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp);
   const float engineTorque = engineHp * 5252.0f / engineRpm.value;
 
-  if (!std::isfinite(engineTorque))
+  if (!std::isfinite(airflow) || !std::isfinite(engineHp) || !std::isfinite(engineTorque))
+  {
+    setPowerPublicationState(PowerPublicationState::InvalidEstimate);
     return;
+  }
 
   lastPublish = now;
   recordParameter(DashboardAirflow, airflow, nullptr, 0, 0);
-  sendHolleyFloat(HolleyEstimatedTorque, engineTorque);
-  sendHolleyFloat(HolleyEstimatedPower, engineHp);
+  queueHolleyFloat(HolleyEstimatedTorque, engineTorque);
+  queueHolleyFloat(HolleyEstimatedPower, engineHp);
+  setPowerPublicationState(PowerPublicationState::Sending);
 }
 
 bool pollHolley()
@@ -291,13 +373,13 @@ bool pollHolley()
   if (can2.readMsgBuf(&rawId, &length, data) != CAN_OK)
     return false;
 
-  if ((rawId & (McpExtended | McpRemote)) != McpExtended ||
-      length < 4 || length > 8)
+  if ((rawId & (McpExtended | McpRemote)) != McpExtended)
     return true;
 
   const unsigned long id = rawId & HolleyMask;
-  const uint32_t bits = (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
-                        (uint32_t(data[2]) << 8) | uint32_t(data[3]);
+  const uint32_t bits = length >= 4 ?
+      (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |
+      (uint32_t(data[2]) << 8) | uint32_t(data[3]) : 0;
   float value;
   memcpy(&value, &bits, sizeof(value));
   if (id != HolleyPark && id != HolleyGear)
@@ -305,7 +387,7 @@ bool pollHolley()
     recordHolleyTelemetry(id, value, data, length);
     return true;
   }
-  if (!std::isfinite(value))
+  if (length < 4 || length > 8 || !std::isfinite(value))
     return true;
 
   // Match the Python listener's rounding to two decimal places.
@@ -380,6 +462,8 @@ void loop()
   static uint32_t lastReport = lastYield;
   const uint32_t now = millis();
   publishPowerEstimate(now);
+  if (serviceHolleyOutput())
+    didWork = true;
   if (now - lastReport >= 1000)
   {
     lastReport = now;

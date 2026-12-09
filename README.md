@@ -97,9 +97,11 @@ by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
 | Crank horsepower (hp) | CAN Serial 1, Input #8 | `0x1E21E001` |
 
 Select the two free channels in the Holley I/O ICF. The gateway sends
-big-endian floats at up to 10 Hz while all six source signals are valid and
+big-endian floats at up to 50 Hz while all six source signals are valid and
 at most 500 ms old, and stops sending during zero fuel flow or stopped engine.
-These estimates are for display and logging. The dashboard also shows
+Each Holley output CAN ID has a minimum 20 ms interval between transmit
+attempts. If multiple updates arrive before the next attempt, the gateway
+keeps the latest. These estimates are for display and logging. The dashboard also shows
 calculated airflow and measured post-rotor MAT. MAT is independent of the
 estimate.
 
