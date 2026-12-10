@@ -164,21 +164,18 @@ class BenchRunner:
             return run.snapshot(offset if run.run_id == run_id else 0)
 
 
-def create_app(password=None, loopback_only=True):
+def create_app(password):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 4096
-    if loopback_only:
-        app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1", "[::1]"]
     runner = BenchRunner()
 
     @app.before_request
     def authorize():
-        if password:
-            auth = request.authorization
-            if (not auth or auth.type != "basic" or auth.username != "bench" or
-                    not secrets.compare_digest((auth.password or "").encode(), password.encode())):
-                return Response("Bench login required.", 401,
-                                {"WWW-Authenticate": 'Basic realm="Gateway bench"'})
+        auth = request.authorization
+        if (not auth or auth.type != "basic" or auth.username != "bench" or
+                not secrets.compare_digest((auth.password or "").encode(), password.encode())):
+            return Response("Bench login required.", 401,
+                            {"WWW-Authenticate": 'Basic realm="Gateway bench"'})
 
     @app.after_request
     def no_cache(response):
@@ -222,18 +219,16 @@ def create_app(password=None, loopback_only=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1", help="listen address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="HTTP port (default: 8000)")
     args = parser.parse_args()
-    loopback = args.host in ("127.0.0.1", "localhost", "::1")
     password = os.getenv("BENCH_WEB_PASSWORD")
-    if not loopback and not password:
+    print("Browser username: bench", flush=True)
+    if not password:
         password = secrets.token_urlsafe(18)
-        print(f"Browser username: bench\nBrowser password: {password}", flush=True)
+        print(f"Browser password: {password}", flush=True)
 
-    host = f"[{args.host}]" if ":" in args.host else args.host
-    print(f"Gateway bench listening at http://{host}:{args.port}", flush=True)
-    serve(create_app(password, loopback), host=args.host, port=args.port)
+    print(f"Gateway bench listening on all IPv4 interfaces at port {args.port}", flush=True)
+    serve(create_app(password), host="0.0.0.0", port=args.port)
 
 
 if __name__ == "__main__":

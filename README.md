@@ -374,18 +374,13 @@ python3 -m venv .venv
 .venv/bin/python gateway_can_web.py
 ```
 
-Open `http://localhost:8000` on the Pi. To use a browser on another computer,
-leave the app running on the Pi and open an SSH tunnel from that computer:
+The app listens on `0.0.0.0:8000` on every launch. From another computer on
+the bench network, open `http://PI_HOST:8000` using the Pi's hostname or IP
+address. On the Pi itself, open `http://localhost:8000`.
 
-```bash
-ssh -N -L 8000:127.0.0.1:8000 USER@PI_HOST
-```
-
-Then open `http://localhost:8000` on that computer. For direct access on a
-trusted bench network, start the app with `--host 0.0.0.0` and open
-`http://PI_HOST:8000`. Use the username `bench` and the generated password
-printed on the Pi. Set `BENCH_WEB_PASSWORD` before launch to supply your own
-password. Direct browser access uses HTTP.
+Sign in as `bench` with the password printed in the Pi terminal. Set
+`BENCH_WEB_PASSWORD` before launch to use a fixed password. Browser access
+uses HTTP. Use `--port` to change the default port.
 
 ## Bench check
 
