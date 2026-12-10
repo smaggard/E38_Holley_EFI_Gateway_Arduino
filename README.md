@@ -179,6 +179,23 @@ The torque-ratio hold uses changes in reported gear because a direct shift
 flag has not been mapped. The gateway does not generate `0x0C7`; its pulse
 and timestamp scales have not been verified.
 
+## Raspberry Pi bench tester
+
+Run [gateway_can_bench.py](gateway_can_bench.py) with Python 3.9+ on an
+isolated, terminated SocketCAN bench. Connect Pi `can0` at 500 kbps to
+gateway CAN1 (GM) and Pi `can1` at 1 Mbps to gateway CAN2 (Holley). Bring
+both Pi interfaces up before running the script. The Pi simulates the
+GM and Holley messages, so leave the vehicle network and Holley ECU
+disconnected during this test.
+
+```bash
+python3 gateway_can_bench.py --seconds 6
+```
+
+The tester checks 17 gateway outputs and reports received values, pass/fail,
+and median receive intervals. Use `--verbose` to print matching raw frames
+or `--gm` and `--holley` to override the default interface names.
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with
