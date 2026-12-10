@@ -9,14 +9,20 @@ controller initialization and transmit failure counts.
 
 ## Wi-Fi dashboard
 
-Before uploading, set `DashboardPassword` in `Dashboard.h` to your own password
-of at least 8 characters. The dashboard Wi-Fi stays disabled until a password is
-configured. Connect your phone or laptop to **E38-Holley-Gateway** with that
-password, then open **http://192.168.4.1** in its browser.
-Keep the Wi-Fi connection if your device reports that this network has no
-Internet access. The Serial Monitor prints the dashboard address.
-Change the SSID and password constants at the top of `Dashboard.h` before
-uploading if desired. WiFi and WebServer come with the Arduino ESP32 core.
+On a device with no saved password, connect to **E38-Holley-Gateway** with
+the factory password `E38_H0ll3Y` and open **http://192.168.4.1/**. Keep
+the Wi-Fi connection if your device reports that the network has no Internet
+access. The Serial Monitor prints the dashboard address.
+
+To change the password, open **Firmware update**, sign in as `admin` with
+the current Wi-Fi password, and use **Dashboard password** on the update
+page. Choose 8–63 printable ASCII characters. The gateway restarts after
+saving. Reconnect to its Wi-Fi and sign in to the OTA page with the new
+password. The saved password persists across power cycles and OTA uploads.
+
+Source builds can set the initial SSID and factory password in `Dashboard.h`.
+A saved password takes precedence. WiFi, WebServer, and Preferences come
+with the Arduino ESP32 core.
 
 The page refreshes about twice per second and displays all six GM-to-Holley
 parameters, Holley park and gear inputs, and the GM gear output. Rows include
@@ -45,7 +51,8 @@ local edits, merge those into this version before uploading.
 
 Flash the OTA-enabled sketch once over USB-C with the **AutosportLabs ESP-CAN-X2**
 board selected and an OTA-capable partition scheme, such as the default
-8 MB scheme. Set `DashboardPassword` in `Dashboard.h` before flashing.
+8 MB scheme. Once OTA is enabled, use the application binary attached to the
+GitHub release or export one from Arduino IDE.
 
 1. In Arduino IDE, select **Sketch → Export Compiled Binary**. Open the
    sketch folder and look in its build output for
@@ -53,7 +60,7 @@ board selected and an OTA-capable partition scheme, such as the default
    the browser upload. Arduino's merged, bootloader, and partition binary
    files are for USB flashing.
 2. Join the ESP-CAN-X2 dashboard Wi-Fi. Open **Firmware update** on
-   `http://192.168.4.1` and sign in as `admin` using `DashboardPassword`.
+   `http://192.168.4.1` and sign in as `admin` using the current gateway Wi-Fi password.
 3. Choose the application binary and compare the running and selected
    versions and build times. Select **Upload and restart** while parked or
    on the bench. Keep power connected.

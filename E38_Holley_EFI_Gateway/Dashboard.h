@@ -5,7 +5,7 @@
 
 // Connect directly from a phone or laptop. Change these before uploading.
 constexpr char DashboardSsid[] = "E38-Holley-Gateway";
-constexpr char DashboardPassword[] = ""; // Set your own password, at least 8 characters.
+constexpr char DashboardPassword[] = "E38_H0ll3Y"; // Factory default for unconfigured devices.
 
 struct ParameterReading
 {
@@ -261,14 +261,15 @@ void serveDashboardStatus()
 
 void dashboardTask(void *)
 {
-  if (strlen(DashboardPassword) < 8)
+  const String password = DashboardOta::loadPassword(DashboardPassword);
+  if (!DashboardOta::validPassword(password))
   {
-    Serial.println("Set DashboardPassword in Dashboard.h to at least 8 characters");
+    Serial.println("Set DashboardPassword in Dashboard.h to 8–63 printable ASCII characters");
     vTaskDelete(nullptr);
     return;
   }
   WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(DashboardSsid, DashboardPassword))
+  if (!WiFi.softAP(DashboardSsid, password.c_str()))
   {
     Serial.println("Dashboard Wi-Fi initialization failed");
     vTaskDelete(nullptr);
@@ -280,7 +281,7 @@ void dashboardTask(void *)
     dashboardServer.send_P(200, "text/html", DashboardPage);
   });
   dashboardServer.on("/api/status", HTTP_GET, serveDashboardStatus);
-  DashboardOta::begin(dashboardServer, DashboardPassword);
+  DashboardOta::begin(dashboardServer, password.c_str());
   dashboardServer.begin();
   for (;;)
   {

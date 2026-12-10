@@ -1,4 +1,5 @@
 #pragma once
+#include <Preferences.h>
 #include <Update.h>
 #include <WebServer.h>
 #include <esp_app_desc.h>
@@ -10,7 +11,10 @@
 namespace DashboardOta
 {
 constexpr char FileSizeHeader[] = "X-Firmware-Size";
+constexpr char SettingsHeader[] = "X-Gateway-Settings";
 constexpr char Username[] = "admin";
+constexpr char SettingsNamespace[] = "gateway-wifi";
+constexpr char PasswordKey[] = "password";
 constexpr size_t AppDescriptionOffset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
 static_assert(AppDescriptionOffset == 32 && sizeof(esp_app_desc_t) == 256,
               "Update the firmware preview offsets for this ESP image format");
@@ -58,6 +62,18 @@ button:disabled{opacity:.45;cursor:default}.error{color:#ff9d9d}.ok{color:#75ddb
   <p id="status" role="status">Choose the .ino.bin file exported by Arduino IDE.</p>
 </div>
 <noscript><p>Enable JavaScript to upload firmware.</p></noscript>
+<section class="panel" aria-labelledby="password-heading">
+  <h2 id="password-heading">Dashboard password</h2>
+  <p>This password also secures the gateway’s Wi-Fi. Changing it restarts the gateway.</p>
+  <form id="password-form">
+    <label for="new-password">New password</label>
+    <input id="new-password" type="password" minlength="8" maxlength="63" required autocomplete="new-password">
+    <label for="confirm-password" style="margin-top:12px">Confirm new password</label>
+    <input id="confirm-password" type="password" minlength="8" maxlength="63" required autocomplete="new-password">
+    <button id="save-password" type="submit">Change password and restart</button>
+  </form>
+  <p id="password-status" role="status">Use 8–63 printable characters.</p>
+</section>
 </main>
 <script>
 const fileInput=document.getElementById('file'), submit=document.getElementById('submit');
@@ -129,9 +145,74 @@ document.getElementById('form').addEventListener('submit', event => {
   form.append('firmware',selected);
   request.send(form);
 });
+document.getElementById('password-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const entry=document.getElementById('new-password');
+  const confirmation=document.getElementById('confirm-password');
+  const button=document.getElementById('save-password');
+  const message=document.getElementById('password-status');
+  message.className='error';
+  if (!/^[ -~]{8,63}$/.test(entry.value)) {
+    message.textContent='Use 8–63 printable ASCII characters.';
+    return;
+  }
+  if (entry.value !== confirmation.value) {
+    message.textContent='The passwords do not match.';
+    return;
+  }
+  button.disabled=true;
+  message.className='';
+  message.textContent='Saving password…';
+  try {
+    const response=await fetch('/update/password',{
+      method:'POST',
+      headers:{'X-Gateway-Settings':'1'},
+      body:new URLSearchParams({password:entry.value})
+    });
+    const result=await response.text();
+    if (!response.ok) throw new Error(result || 'Password change failed.');
+    entry.value=''; confirmation.value='';
+    message.className='ok';
+    message.textContent='Password saved. Reconnect to the gateway’s Wi-Fi and sign in again with the new password.';
+  } catch (error) {
+    message.className='error';
+    message.textContent=error.message;
+    button.disabled=false;
+  }
+});
 </script>
 </html>
 )HTML";
+
+bool validPassword(const String &password)
+{
+  if (password.length() < 8 || password.length() > 63)
+    return false;
+  for (size_t i = 0; i < password.length(); ++i)
+    if (password[i] < ' ' || password[i] > '~')
+      return false;
+  return true;
+}
+
+String loadPassword(const char *fallback)
+{
+  Preferences settings;
+  if (!settings.begin(SettingsNamespace, true))
+    return fallback;
+  const String saved = settings.getString(PasswordKey, "");
+  settings.end();
+  return validPassword(saved) ? saved : String(fallback);
+}
+
+bool savePassword(const String &password)
+{
+  Preferences settings;
+  if (!settings.begin(SettingsNamespace, false))
+    return false;
+  const size_t saved = settings.putString(PasswordKey, password);
+  settings.end();
+  return saved == password.length();
+}
 
 void resetUpload()
 {
@@ -224,8 +305,8 @@ void receiveUpload(WebServer &server, const char *password)
 
 void begin(WebServer &server, const char *password)
 {
-  const char *headers[] = {FileSizeHeader};
-  server.collectHeaders(headers, 1);
+  const char *headers[] = {FileSizeHeader, SettingsHeader};
+  server.collectHeaders(headers, sizeof(headers) / sizeof(headers[0]));
   server.on("/update", HTTP_GET, [&server, password]() {
     server.sendHeader("Cache-Control", "no-store");
     if (!server.authenticate(Username, password))
@@ -258,6 +339,32 @@ void begin(WebServer &server, const char *password)
     rebootRequested = true;
   }, [&server, password]() {
     receiveUpload(server, password);
+  });
+  server.on("/update/password", HTTP_POST, [&server, password]() {
+    server.sendHeader("Cache-Control", "no-store");
+    if (!server.authenticate(Username, password))
+    {
+      server.requestAuthentication(BASIC_AUTH, "Gateway firmware update");
+      return;
+    }
+    if (server.header(SettingsHeader) != "1")
+    {
+      server.send(400, "text/plain", "Use the password form on the update page.");
+      return;
+    }
+    const String newPassword = server.arg("password");
+    if (!validPassword(newPassword))
+    {
+      server.send(400, "text/plain", "Use 8–63 printable ASCII characters.");
+      return;
+    }
+    if (!savePassword(newPassword))
+    {
+      server.send(500, "text/plain", "Could not save the password.");
+      return;
+    }
+    server.send(200, "text/plain", "Password saved. Restarting.");
+    rebootRequested = true;
   });
 }
 } // namespace DashboardOta
