@@ -290,6 +290,11 @@ The timing check accepts the first valid ratio at 498–550 ms, allowing for
 millisecond clock resolution, the 12.5 ms CAN publish interval, and scheduling
 latency. It also checks for gaps during the hold.
 
+The Raspberry Pi run passed, including the locked 4→3 shift. `0x0F9`
+reported third-gear shaft speed with the torque ratio marked invalid during
+the hold, then restored the valid third-gear ratio within the test's
+498–550 ms acceptance window. The prior six transmission phases also passed.
+
 ### Passing transmission bench run
 
 ```bash
