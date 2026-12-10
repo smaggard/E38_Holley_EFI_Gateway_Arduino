@@ -19,7 +19,10 @@ constexpr uint32_t GmEngineStatus2 = 0x3D1;
 constexpr uint32_t GmEngineStatus3 = 0x3F9;
 constexpr uint32_t GmSteeringWheelAngle = 0x1E5;
 constexpr uint32_t GmOutsideAir = 0x3F1;
+constexpr uint32_t GmTransmissionStatus1 = 0x0F9;
 constexpr uint32_t GmTransmissionStatus2 = 0x1F5;
+constexpr uint32_t GmTransmissionStatus3 = 0x4C9;
+constexpr uint32_t GmTransmissionDiagnostics = 0x77F;
 
 constexpr unsigned long HolleyGear = 0x1E4FD000UL;
 constexpr unsigned long HolleyPark = 0x1E52D000UL;
@@ -39,7 +42,12 @@ constexpr unsigned long HolleyMap = 0x1E071000UL;
 constexpr unsigned long HolleyMat = 0x1E079000UL;
 constexpr unsigned long HolleyBaro = 0x1E081000UL;
 constexpr unsigned long HolleyFlexFuel = 0x1E4AD000UL; // ECU's Input #2, ethanol %
-constexpr unsigned long HolleyTelemetryFilterMask = 0x1FFA7800UL;
+constexpr unsigned long HolleyConverterSlip = 0x1E515000UL; // ECU Input #28, %
+constexpr unsigned long HolleyInputShaftSpeed = 0x1E51D000UL; // ECU Input #30, rpm
+constexpr unsigned long HolleyConverterPressure = 0x1E521000UL; // ECU Input #31, %
+constexpr unsigned long HolleyTransmissionTemperature = 0x1E4F9000UL; // ECU Input #21, °C
+constexpr unsigned long HolleyRxBank0Mask = 0x1FE2B800UL;
+constexpr unsigned long HolleyRxBank1Mask = 0x1FAF7800UL;
 constexpr unsigned long McpExtended = 0x80000000UL;
 constexpr unsigned long McpRemote = 0x40000000UL;
 
@@ -57,13 +65,18 @@ struct HolleySample
   uint32_t receivedAt = 0;
   bool valid = false;
 
-  bool fresh(uint32_t now) const
+  bool fresh(uint32_t now, uint32_t maxAgeMs = 500) const
   {
-    return valid && now - receivedAt <= 500;
+    return valid && now - receivedAt <= maxAgeMs;
   }
 };
 
 HolleySample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+HolleySample converterSlip, converterPressure, transmissionTemperature, holleyGearSample;
+HolleySample inputShaftSpeed;
+uint32_t gearChangedAt = 0;
+bool gearSettling = true;
+bool transmissionTemperatureSeen = false;
 
 struct HolleyTelemetryChannel
 {
@@ -83,7 +96,13 @@ constexpr HolleyTelemetryChannel holleyTelemetry[] = {
   {HolleyMap, DashboardMap, &manifoldPressure, PowerPublicationState::Map, 0, 999},
   {HolleyBaro, DashboardBaro, &barometricPressure, PowerPublicationState::Baro, 0, 110},
   {HolleyFlexFuel, DashboardEthanol, &ethanolPercent, PowerPublicationState::Ethanol, 0, 100},
-  {HolleyMat, DashboardChargeTemperature, nullptr, PowerPublicationState::Waiting, -40, 260}
+  {HolleyMat, DashboardChargeTemperature, nullptr, PowerPublicationState::Waiting, -40, 260},
+  {HolleyConverterSlip, DashboardConverterSlip, &converterSlip, PowerPublicationState::Waiting, 0, 100},
+  {HolleyConverterPressure, DashboardConverterPressure, &converterPressure, PowerPublicationState::Waiting, 0, 100},
+  {HolleyTransmissionTemperature, DashboardTransmissionTemperature, &transmissionTemperature,
+   PowerPublicationState::Waiting, -40, 215},
+  {HolleyInputShaftSpeed, DashboardInputShaftSpeed, &inputShaftSpeed,
+   PowerPublicationState::Waiting, 0, 20000}
 };
 
 bool setupCan2()
@@ -92,16 +111,17 @@ bool setupCan2()
   if (can2.begin(MCP_STDEXT, CAN_1000KBPS, MCP_16MHZ) != CAN_OK)
     return false;
 
-  if (can2.init_Mask(0, 1, HolleyMask) != CAN_OK ||
-      can2.init_Mask(1, 1, HolleyTelemetryFilterMask) != CAN_OK)
+  if (can2.init_Mask(0, 1, HolleyRxBank0Mask) != CAN_OK ||
+      can2.init_Mask(1, 1, HolleyRxBank1Mask) != CAN_OK)
     return false;
 
-  // Reserve RXB0 for gear and park. Four RXB1 filters cover telemetry;
-  // pollHolley checks the full message group after hardware filtering.
+  // RXB0 accepts gear, park, transmission temperature, RPM, fuel flow, and ethanol.
+  // RXB1 admits AFR, MAP/MAT, Baro, converter signals, and input shaft speed. Software
+  // matches the complete message group to discard unrelated broadcasts.
   const unsigned long filterIds[] = {
-    HolleyGear, HolleyPark,
-    HolleyRpm & HolleyTelemetryFilterMask, HolleyAfrAverage & HolleyTelemetryFilterMask,
-    HolleyFlexFuel & HolleyTelemetryFilterMask, HolleyBaro & HolleyTelemetryFilterMask
+    HolleyGear & HolleyRxBank0Mask, HolleyRpm & HolleyRxBank0Mask,
+    HolleyAfrAverage & HolleyRxBank1Mask, HolleyMap & HolleyRxBank1Mask,
+    HolleyBaro & HolleyRxBank1Mask, HolleyConverterSlip & HolleyRxBank1Mask
   };
   for (byte filter = 0; filter < 6; ++filter)
   {
@@ -237,6 +257,15 @@ void translateGmFrame(const twai_message_t &frame)
   }
 }
 
+bool isConverterLocked(uint32_t now)
+{
+  // Low measured slip takes precedence. Pressure is a fallback when slip
+  // is unavailable, since commanded apply pressure can precede lockup.
+  if (converterSlip.fresh(now))
+    return converterSlip.value <= 5.0f;
+  return converterPressure.fresh(now) && converterPressure.value > 0.0f;
+}
+
 void sendGmGear(double gear)
 {
   twai_message_t frame{};
@@ -259,6 +288,9 @@ void sendGmGear(double gear)
     frame.data[0] = frame.data[1] = static_cast<byte>(gear);
     frame.data[3] = 0x04;
     frame.data[6] = 0x03;
+    // Byte 0 bits 7:5 carry the GM TCC mode. Code 3 is locked, 0 is unlocked.
+    if (gear <= 8 && isConverterLocked(millis()))
+      frame.data[0] |= 0x60;
   }
   else if (gear > 255)
   {
@@ -270,6 +302,114 @@ void sendGmGear(double gear)
   if (result != ESP_OK)
     ++can1TxFailures;
   recordParameter(8, gear, frame.data, frame.data_length_code, result);
+}
+
+void publishTransmissionStatus1(uint32_t now)
+{
+  constexpr uint32_t intervalUs = 12500;
+  static uint32_t lastTickUs = micros();
+  const uint32_t elapsedUs = micros() - lastTickUs;
+  if (elapsedUs < intervalUs)
+    return;
+  // Skip missed ticks without sending catch-up frames or accumulating drift.
+  lastTickUs += (elapsedUs / intervalUs) * intervalUs;
+
+  constexpr float forwardRatios[] = {4.714f, 3.143f, 2.106f, 1.667f, 1.285f, 1.0f, 0.839f, 0.667f};
+  constexpr float reverseRatio = 3.317f;
+  constexpr float maximumOutputRpm = 16383.75f;
+  constexpr uint32_t gearSettleMs = 500;
+  if (gearSettling && now - gearChangedAt >= gearSettleMs)
+    gearSettling = false;
+  const float gear = holleyGearSample.value;
+  const bool gearFresh = holleyGearSample.fresh(now);
+  const bool forward = gear >= 1 && gear <= 8;
+  const bool parkOrNeutral = gearFresh && gear == 0;
+  const float gearboxRatio = forward ? forwardRatios[static_cast<unsigned>(gear) - 1] :
+                             gear == -1 ? reverseRatio : 0.0f;
+  float outputRpm = 0.0f;
+  bool speedValid = false;
+  if (gearFresh)
+  {
+    if (parkOrNeutral)
+      speedValid = true;
+    else if (inputShaftSpeed.fresh(now) && gearboxRatio > 0.0f)
+    {
+      outputRpm = inputShaftSpeed.value / gearboxRatio;
+      speedValid = outputRpm <= maximumOutputRpm;
+    }
+  }
+
+  twai_message_t frame{};
+  frame.identifier = GmTransmissionStatus1;
+  frame.data_length_code = 8;
+  // No standalone TCU shift flag is mapped. Hold the ratio invalid for
+  // 500 ms after the engaged gear changes or is reacquired.
+  const bool lockedInGear = gearFresh && forward && !gearSettling && isConverterLocked(now);
+  if (lockedInGear)
+  {
+    const uint16_t counts = static_cast<uint16_t>(std::lround(gearboxRatio * 256.0f));
+    frame.data[0] = static_cast<byte>((counts >> 8) & 0x7F);
+    frame.data[1] = static_cast<byte>(counts);
+  }
+  else if (!parkOrNeutral)
+    frame.data[0] = 0x80; // Bit 7 marks the torque ratio invalid.
+  frame.data[2] = speedValid ? 0x40 : 0x80;
+  if (speedValid)
+  {
+    const uint16_t counts = static_cast<uint16_t>(std::lround(outputRpm * 4.0f));
+    frame.data[3] = static_cast<byte>(counts >> 8);
+    frame.data[4] = static_cast<byte>(counts);
+  }
+
+  if (twai_transmit(&frame, 0) != ESP_OK)
+    ++can1TxFailures;
+}
+
+void publishTransmissionStatus2(uint32_t now)
+{
+  constexpr uint32_t intervalMs = 25;
+  static uint32_t lastPublish = 0;
+  if (!holleyGearSample.fresh(now) || now - lastPublish < intervalMs)
+    return;
+
+  lastPublish = now;
+  sendGmGear(holleyGearSample.value);
+}
+
+void publishTransmissionTemperature(uint32_t now)
+{
+  static uint32_t lastPublish = 0;
+  if (!transmissionTemperatureSeen || now - lastPublish < 500)
+    return;
+
+  lastPublish = now;
+  twai_message_t frame{};
+  frame.identifier = GmTransmissionStatus3;
+  frame.data_length_code = 4;
+  const bool valid = transmissionTemperature.fresh(now, 1500);
+  frame.data[0] = valid ? 0x40 : 0xC0; // Sensor present, with bit 7 set if invalid.
+  if (valid)
+    frame.data[1] = static_cast<byte>(std::lround(transmissionTemperature.value + 40.0f));
+
+  if (twai_transmit(&frame, 0) != ESP_OK)
+    ++can1TxFailures;
+}
+
+void publishTransmissionDiagnostics(uint32_t now)
+{
+  constexpr uint32_t intervalMs = 1000;
+  static uint32_t lastPublish = 0;
+  if (now - lastPublish < intervalMs)
+    return;
+
+  lastPublish = now;
+  twai_message_t frame{};
+  frame.identifier = GmTransmissionDiagnostics;
+  frame.data_length_code = 7;
+  frame.data[1] = 0x18; // TCM diagnostic address from the stock capture.
+
+  if (twai_transmit(&frame, 0) != ESP_OK)
+    ++can1TxFailures;
 }
 
 bool isHolleyStatusValid(byte status)
@@ -284,11 +424,15 @@ void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte
     if (channel.id != id)
       continue;
 
+    if (id == HolleyTransmissionTemperature && length == 8)
+      transmissionTemperatureSeen = true;
+
     const bool finite = std::isfinite(value);
     DashboardSampleResult result = DashboardSampleOk;
-    if (length != 8)
+    const bool bareInputSpeed = id == HolleyInputShaftSpeed && length == 4;
+    if (length != 8 && !bareInputSpeed)
       result = DashboardBadLength;
-    else if (!isHolleyStatusValid(data[7]))
+    else if (length == 8 && !isHolleyStatusValid(data[7]))
       result = DashboardBadStatus;
     else if (!finite || value < channel.minimum || value > channel.maximum)
       result = DashboardBadValue;
@@ -323,7 +467,7 @@ PowerPublicationState checkPowerInputs(uint32_t now)
 {
   for (const HolleyTelemetryChannel &channel : holleyTelemetry)
   {
-    if (channel.sample && !channel.sample->fresh(now))
+    if (channel.blockedState != PowerPublicationState::Waiting && !channel.sample->fresh(now))
       return channel.blockedState;
   }
   if (engineRpm.value <= 0 || fuelFlow.value <= 0 ||
@@ -414,7 +558,18 @@ bool pollHolley()
   if (id == HolleyPark)
     parkFlag = rounded != 0;
   else
-    sendGmGear(std::trunc(rounded));
+  {
+    const float gear = static_cast<float>(std::trunc(rounded));
+    const uint32_t now = millis();
+    if (!holleyGearSample.fresh(now) || gear != holleyGearSample.value)
+    {
+      gearChangedAt = now;
+      gearSettling = true;
+    }
+    holleyGearSample.value = gear;
+    holleyGearSample.receivedAt = now;
+    holleyGearSample.valid = true;
+  }
 
   return true;
 }
@@ -511,6 +666,10 @@ void loop()
   static uint32_t lastYield = millis();
   const uint32_t now = millis();
   publishPowerEstimate(now);
+  publishTransmissionStatus1(now);
+  publishTransmissionStatus2(now);
+  publishTransmissionTemperature(now);
+  publishTransmissionDiagnostics(now);
   if (serviceHolleyOutput())
     didWork = true;
   reportCanStatus(now);

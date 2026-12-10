@@ -28,6 +28,10 @@ enum DashboardPowerReading
   DashboardMap,
   DashboardBaro,
   DashboardEthanol,
+  DashboardConverterSlip,
+  DashboardConverterPressure,
+  DashboardTransmissionTemperature,
+  DashboardInputShaftSpeed,
   DashboardReadingCount
 };
 
@@ -109,12 +113,12 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="estimates"></tbody></table></div>
-<h2>Holley estimate inputs</h2>
+<h2>Holley telemetry inputs</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
 <tbody id="estimateInputs"></tbody></table></div>
-<p>All six inputs must be valid and no more than 500 ms old. Start the engine and
-wait for the wideband to warm up before checking the estimates.</p>
+<p>The six engine estimate inputs must be valid and no more than 500 ms old.
+Converter slip and apply pressure are used for GM transmission status.</p>
 <p>Age measures the latest received input or transmit attempt. Amber marks values older than
 3 seconds. This dashboard timeout is independent of the Holley NODATA timeout.
 CAN2 pending means the library stopped waiting while the frame was still pending.
@@ -140,7 +144,11 @@ const labels=[
  ['Fuel flow','lb/hr','0x1E045000'],
  ['MAP','kPa','0x1E071000'],
  ['Barometric pressure','kPa','0x1E081000'],
- ['Flex Fuel (ECU Input #2)','%','0x1E4AD000']];
+ ['Flex Fuel (ECU Input #2)','%','0x1E4AD000'],
+ ['Converter slip (ECU Input #28)','%','0x1E515000'],
+ ['Converter apply pressure (ECU Input #31)','%','0x1E521000'],
+ ['Transmission oil temperature (ECU Input #21)','°C','0x1E4F9000 → 0x4C9'],
+ ['Input shaft speed (ECU Input #30)','rpm','0x1E51D000']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -152,17 +160,18 @@ function row(r,i){
  if(i<6||i===11||i===12)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  const telemetry=i===9||i>=13;
+ const freshnessLimit=i===21?1500:i>=13?500:3000;
  if(telemetry){
   if(r.result!==0)value='—';
   if(r.result===1)result='Unexpected frame length';
   else if(r.result===2)result='Rejected status '+r.data[7];
   else if(r.result===3)result='Invalid value';
-  else if(i>=13&&r.age>500)result='Stale';
+  else if(i>=13&&r.age>freshnessLimit)result='Stale';
   else if([13,15,16,17].includes(i)&&r.value===0)result='Waiting for nonzero value';
-  else result='Valid (status '+r.data[7]+')';
+  else result=r.data.length===8?'Valid (status '+r.data[7]+')':'Valid';
  }
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+
- '</code></td><td class="'+(r.age>(i>=13?500:3000)?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
+ '</code></td><td class="'+(r.age>freshnessLimit?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
  '</td><td>'+r.count+'</td><td>'+(seen?result:'—')+'</td></tr>';
 }
 async function refresh(){

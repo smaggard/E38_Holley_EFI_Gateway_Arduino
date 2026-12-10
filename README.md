@@ -123,7 +123,8 @@ post-rotor MAT should only change its dashboard reading.
 CAN2 receives extended ID groups `0x1E52D000` (park) and `0x1E4FD000`
 (gear), using mask `0x1FFFF800`. The first four bytes carry a big-endian
 float. Park starts true and updates from the latest valid park frame. Each
-valid gear frame triggers one standard GM `0x1F5` frame with DLC 8.
+valid gear frame updates the cached value. The gateway sends standard GM
+`0x1F5` (DLC 8) every 25 ms while the gear reading is at most 500 ms old.
 
 | Selected gear | Expected GM payload |
 |---|---|
@@ -135,6 +136,22 @@ valid gear frame triggers one standard GM `0x1F5` frame with DLC 8.
 The port writes forward gears as numeric bytes. The Python helper returned
 hex strings for those two bytes, which cannot be used directly as a
 `python-can` payload.
+
+The gear examples above show the converter unlocked. In a forward gear,
+byte 0 bits 7–5 report converter lock. Fresh Holley Input #28 slip at or
+below 5% indicates locked. If slip is unavailable, fresh nonzero apply
+pressure from Input #31 is the fallback. Park, Neutral, and Reverse are
+reported unlocked.
+
+| GM CAN1 frame | Interval | Gateway output |
+|---|---:|---|
+| `0x0F9` (DLC 8) | 12.5 ms | Estimated output shaft RPM from Holley Input #30 divided by the engaged 8HP70 ratio. Park and Neutral report zero. Torque ratio is valid at zero in Park/Neutral and uses the 8HP70 ratio in locked forward gear after a 500 ms hold following a detected gear change. |
+| `0x4C9` (DLC 4) | 500 ms | Holley Input #21 transmission oil temperature in °C, encoded as rounded °C plus 40. The gateway marks the temperature invalid if stale or rejected. |
+| `0x77F` (DLC 7) | 1 s | Clear diagnostic payload `00 18 00 00 00 00 00`. E38 heartbeat behavior is unverified. |
+
+The torque-ratio hold uses changes in reported gear because a direct shift
+flag has not been mapped. The gateway does not generate `0x0C7`; its pulse
+and timestamp scales have not been verified.
 
 ## Bench check
 
