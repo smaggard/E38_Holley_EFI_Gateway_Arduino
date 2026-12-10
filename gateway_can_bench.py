@@ -92,14 +92,18 @@ CONVERTER_PHASES = (
     ("Slip stale, no pressure", None, 0, False),
     ("Slip returns at 5.0%, no pressure", 5.0, 0, True),
 )
+# Each entry specifies the rear-left status flag and whether the front frame is absent.
+# A None rear flag omits the rear frame.
 WHEEL_FAULT_PHASES = (
-    ("Rear-left sensor invalid", WHEEL_INVALID),
-    ("Recover after invalid sensor", 0),
-    ("Rear-left counter reset", WHEEL_RESET),
-    ("Recover after counter reset", 0),
-    ("Rear axle frame absent", None),
-    ("Recover after axle frame dropout", 0),
-    ("Rear-left 10-bit counter rollover", 0),
+    ("Rear-left sensor invalid", WHEEL_INVALID, False),
+    ("Recover after invalid sensor", 0, False),
+    ("Rear-left counter reset", WHEEL_RESET, False),
+    ("Recover after counter reset", 0, False),
+    ("Rear axle frame absent", None, False),
+    ("Recover after axle frame dropout", 0, False),
+    ("Both GM wheel frames absent", None, True),
+    ("Recover after both axle frames return", 0, False),
+    ("Rear-left 10-bit counter rollover", 0, False),
 )
 SLIP_PHASES = (
     ("Equal axle speeds", 30, 30, 0, 5),
@@ -426,6 +430,45 @@ class RecoveryCheck:
         return not problems
 
 
+@dataclass
+class WheelSlipTimeoutCheck:
+    """Observe the transition from zero slip to silence during a complete dropout."""
+
+    phase_start: float
+    samples: list = field(default_factory=list)
+
+    def observe(self, key, payload, stamp):
+        elapsed = stamp - self.phase_start
+        if key == holley_key(REAR_SLIP_OUTPUT) and elapsed >= 0.150:
+            # Allow the previous 100 ms wheel window and queued output to expire first.
+            zero_slip = len(payload) == 4 and struct.unpack(">f", payload)[0] == 0.0
+            self.samples.append((elapsed, zero_slip))
+
+    def print_result(self):
+        problems = []
+        if not self.samples:
+            problems.append("No zero-slip frames observed before the 500 ms timeout.")
+        else:
+            first = self.samples[0][0]
+            last = self.samples[-1][0]
+            # The last input may precede the phase boundary by one 10 ms tick,
+            # and the last output may precede the timeout by one 19 ms tick.
+            if last < 0.465 or last > 0.525:
+                problems.append(f"Last slip frame at {last * 1000:.1f} ms "
+                                "(expected 465–525 ms after dropout began).")
+            if first > 0.200 or any(current[0] - previous[0] > 0.055
+                                    for previous, current in zip(self.samples, self.samples[1:])):
+                problems.append("Zero-slip publication paused before the timeout.")
+            if not all(zero for _, zero in self.samples):
+                problems.append("Nonzero or malformed slip data sent after wheel readings went stale.")
+        result = "FAIL" if problems else "PASS"
+        details = f"last frame at {self.samples[-1][0] * 1000:.1f} ms" if self.samples else "no frames"
+        print(f"{result} {'Holley rear-slip timeout':30s} {details}")
+        for problem in problems:
+            print(f"     {problem}")
+        return not problems
+
+
 def holley_key(can_id):
     return 1, can_id | CAN_EFF_FLAG
 
@@ -474,7 +517,7 @@ def converter_phases(checks):
 
 
 def wheel_fault_phases(checks, phase_seconds):
-    rear_left, rear_right = map(holley_key, WHEEL_OUTPUTS[2:])
+    front_left, front_right, rear_left, rear_right = map(holley_key, WHEEL_OUTPUTS)
     slip = holley_key(REAR_SLIP_OUTPUT)
     phases = []
     rollover_at = WARMUP_SECONDS + (len(WHEEL_FAULT_PHASES) - 0.5) * phase_seconds
@@ -485,20 +528,33 @@ def wheel_fault_phases(checks, phase_seconds):
         right = wheel_packet(33, REAR_COUNTS_PER_MILE, elapsed, sequence)
         return left + right
 
-    for index, (label, fault) in enumerate(WHEEL_FAULT_PHASES):
+    for index, (label, fault, front_absent) in enumerate(WHEEL_FAULT_PHASES):
         if fault is None:
             payload = None
         else:
             payload = lambda t, n, fault=fault: rear_packet(t, n, fault, rollover_bias)
-        outputs = {rear_left: (None if fault != 0 else 33, 2),
+        inputs = {(0, REAR_WHEEL_ID): payload}
+        front_speed = None if front_absent else 30
+        outputs = {front_left: (front_speed, 2), front_right: (front_speed, 2),
+                   rear_left: (None if fault != 0 else 33, 2),
                    rear_right: (None if fault is None else 33, 2),
                    slip: (0, 0.01) if fault != 0 else (10, 7)}
-        phase = Phase(label, {(0, REAR_WHEEL_ID): payload}, phase_checks(checks, outputs),
-                      WHEEL_SETTLE_SECONDS)
-        if index and fault == 0 and WHEEL_FAULT_PHASES[index - 1][1] != 0:
+        settling = WHEEL_SETTLE_SECONDS
+        if front_absent:
+            inputs[(0, FRONT_WHEEL_ID)] = None
+            outputs[slip] = (None, 0)
+            settling = 0.650
+
+        phase = Phase(label, inputs, phase_checks(checks, outputs), settling)
+        if front_absent:
+            phase.probe = WheelSlipTimeoutCheck(WARMUP_SECONDS + index * phase_seconds)
+        elif index and fault == 0 and WHEEL_FAULT_PHASES[index - 1][1] != 0:
             recovered = {rear_left: outputs[rear_left], slip: outputs[slip]}
             if WHEEL_FAULT_PHASES[index - 1][1] is None:
                 recovered[rear_right] = outputs[rear_right]
+            if WHEEL_FAULT_PHASES[index - 1][2]:
+                recovered[front_left] = outputs[front_left]
+                recovered[front_right] = outputs[front_right]
             phase.probe_source = (0, REAR_WHEEL_ID)
             phase.probe = RecoveryCheck("Wheel window rebuilt", recovered, 0.245, 0.400,
                                         zero_until_recovered=slip)

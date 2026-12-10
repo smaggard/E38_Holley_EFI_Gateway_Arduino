@@ -151,9 +151,11 @@ Rear wheel slip is sent as a percentage on **CAN Serial 2, Input #5**
 (extended ID `0x1E212002`) at approximately 50 Hz. Use a numeric input with units
 `%`. The estimate is 100 × (rear axle average MPH − front axle average MPH) /
 front axle average MPH, with negative results reported as zero. Values above
-100% are possible. The gateway continues sending 0% whenever the front
-average is below 5 MPH or any wheel reading is unavailable, including
-startup and while the rolling window rebuilds.
+100% are possible. The gateway sends 0% below a 5 MPH front average or
+while wheel readings are incomplete. If neither GM axle sends a wheel-speed
+frame for 500 ms, the gateway stops publishing rear slip. When either axle
+starts reporting again, 0% resumes until all four readings are valid and the
+front average reaches 5 MPH.
 
 ## Holley airflow and crank power estimates
 
@@ -256,13 +258,14 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 | `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
-| `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Affected wheel channels pause while rear slip keeps publishing 0%, then measured slip resumes after the rolling window refills. |
+| `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
 | `rear-slip` | Continuous 0% at a stop, below the 5 MPH front reference threshold, at equal speeds, or with slower rear wheels. Positive slip with faster rear wheels above the threshold. |
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
 
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
-tests change only the left rear sensor record, while a frame dropout exercises
-both rear channels. The rear-slip threshold test brackets 5 MPH with 4.4
+tests change only the left rear sensor record. The dropout tests first stop
+the rear axle frame alone, then stop wheel frames from both axles while
+leaving other GM traffic active. The rear-slip threshold test brackets 5 MPH with 4.4
 and 5.6 MPH because pulse quantization in the 250 ms window makes an exact
 5 MPH reference unreliable on the Pi bench.
 

@@ -255,6 +255,9 @@ bool serviceHolleyOutput()
 constexpr uint32_t WheelWindowUs = 250000;
 constexpr uint32_t WheelSampleSpacingUs = 8000;
 constexpr uint32_t WheelFrameTimeoutUs = 100000;
+constexpr uint32_t RearSlipSourceTimeoutUs = 500000;
+uint32_t lastGmWheelFrameUs = 0;
+bool rearSlipSourceActive = true;
 // Retain at least 250 ms even when frames arrive at the minimum sample spacing.
 constexpr unsigned WheelHistorySize = WheelWindowUs / WheelSampleSpacingUs + 3;
 
@@ -386,6 +389,12 @@ void publishWheelSpeeds()
 {
   static uint32_t lastTickUs = micros();
   const uint32_t now = micros();
+  if (rearSlipSourceActive && now - lastGmWheelFrameUs >= RearSlipSourceTimeoutUs)
+  {
+    // Latch the timeout until the next wheel frame, including across micros() rollover.
+    rearSlipSourceActive = false;
+    discardHolleyOutput(HolleyRearWheelSlip);
+  }
   if (!periodicTickDue(now, lastTickUs, HolleyMinSendIntervalUs))
     return;
 
@@ -400,9 +409,12 @@ void publishWheelSpeeds()
       allValid = false;
   }
 
+  if (!rearSlipSourceActive)
+    return;
+
   const float frontMph = (mph[0] + mph[1]) * 0.5f;
   const float rearMph = (mph[2] + mph[3]) * 0.5f;
-  // Keep the Holley input live while wheel data is missing or being rebuilt.
+  // Publish zero while wheel data is incomplete or the windows are rebuilding.
   const float slipPercent = allValid ? calculateRearWheelSlip(frontMph, rearMph) : 0.0f;
   queueHolleyFloat(HolleyRearWheelSlip, slipPercent);
 }
@@ -421,6 +433,8 @@ void translateGmFrame(const twai_message_t &frame)
       if (length == 8)
       {
         const uint32_t now = micros();
+        lastGmWheelFrameUs = now;
+        rearSlipSourceActive = true;
         if (frame.identifier == GmDrivenWheels)
         {
           updateWheelSpeed(rearLeftWheel, data, now);
