@@ -105,7 +105,8 @@ SLIP_PHASES = (
     ("Equal axle speeds", 30, 30, 0, 5),
     ("Rear slower", 30, 27, 0, 0.01),
     ("Rear faster", 30, 33, 10, 7),
-    ("Front below minimum reference", 4.4, 8.4, None, 0),
+    ("Stopped", 0, 0, 0, 0.01),
+    ("Front below minimum reference", 4.4, 8.4, 0, 0.01),
     ("Front above minimum reference", 5.6, 8.4, 50, 35),
 )
 AIR_PHASES = (
@@ -140,7 +141,7 @@ def wheel_packet(mph, counts_per_mile, elapsed, sequence, start_count=0, fault_f
     # The gateway measures elapsed time on receipt; the simulated timestamp
     # here uses an arbitrary 4 us tick and is not a vehicle calibration.
     total = int(mph * counts_per_mile * elapsed / 3600)
-    ticks = int(total * 3600 / (mph * counts_per_mile) / 0.000004)
+    ticks = int(total * 3600 / (mph * counts_per_mile) / 0.000004) if mph else 0
     flags = ((ticks >> 16) & 3) << 6 | (sequence & 3) << 4 | fault_flags
     return struct.pack(">HH", (flags << 8) | ((total + start_count) & 1023), ticks & 65535)
 
@@ -372,6 +373,7 @@ class RecoveryCheck:
     earliest: float
     latest: float
     minimum_gap: float = 0.0
+    zero_until_recovered: tuple = None
     sent_at: float = None
     frames: dict = field(default_factory=dict)
 
@@ -390,14 +392,31 @@ class RecoveryCheck:
             if not frames:
                 problems.append(f"{can_id:X}: no recovery frames")
                 continue
-            first = frames[0][0]
-            timings.append(f"{can_id:X} at {first * 1000:.1f} ms")
-            if not self.earliest <= first <= self.latest:
+            first = None
+            first_zero = None
+            last_zero = None
+            for stamp, payload in frames:
+                value = struct.unpack(">f", payload)[0] if len(payload) == 4 else math.nan
+                if math.isclose(value, expected, abs_tol=tolerance, rel_tol=0):
+                    if first is None:
+                        first = stamp
+                elif key == self.zero_until_recovered and first is None and value == 0:
+                    if first_zero is None:
+                        first_zero = stamp
+                    last_zero = stamp
+                else:
+                    problems.append(f"{can_id:X}: unexpected recovery payload")
+                    break
+            if first is not None:
+                timings.append(f"{can_id:X} at {first * 1000:.1f} ms")
+            if first is None or not self.earliest <= first <= self.latest:
                 problems.append(f"{can_id:X}: first frame outside the recovery window")
-            if any(len(data) != 4 or not math.isclose(struct.unpack(">f", data)[0], expected,
-                                                     abs_tol=tolerance, rel_tol=0)
-                   for _, data in frames):
-                problems.append(f"{can_id:X}: unexpected recovery payload")
+            if key == self.zero_until_recovered and (
+                first_zero is None or first_zero > 0.050 or last_zero < self.earliest - 0.050
+                or any(following[0] - previous[0] > 0.050
+                       for previous, following in zip(frames, frames[1:]))
+            ):
+                problems.append(f"{can_id:X}: zero-slip output did not continue during wheel recovery")
             if any(following[0] - previous[0] < self.minimum_gap
                    for previous, following in zip(frames, frames[1:])):
                 problems.append(f"{can_id:X}: recovery frame burst")
@@ -473,7 +492,7 @@ def wheel_fault_phases(checks, phase_seconds):
             payload = lambda t, n, fault=fault: rear_packet(t, n, fault, rollover_bias)
         outputs = {rear_left: (None if fault != 0 else 33, 2),
                    rear_right: (None if fault is None else 33, 2),
-                   slip: (None if fault != 0 else 10, 7)}
+                   slip: (0, 0.01) if fault != 0 else (10, 7)}
         phase = Phase(label, {(0, REAR_WHEEL_ID): payload}, phase_checks(checks, outputs),
                       WHEEL_SETTLE_SECONDS)
         if index and fault == 0 and WHEEL_FAULT_PHASES[index - 1][1] != 0:
@@ -481,7 +500,8 @@ def wheel_fault_phases(checks, phase_seconds):
             if WHEEL_FAULT_PHASES[index - 1][1] is None:
                 recovered[rear_right] = outputs[rear_right]
             phase.probe_source = (0, REAR_WHEEL_ID)
-            phase.probe = RecoveryCheck("Wheel window rebuilt", recovered, 0.245, 0.400)
+            phase.probe = RecoveryCheck("Wheel window rebuilt", recovered, 0.245, 0.400,
+                                        zero_until_recovered=slip)
         phases.append(phase)
     return phases
 

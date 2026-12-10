@@ -362,14 +362,13 @@ bool calculateWheelSpeed(WheelSpeedWindow &wheel, uint32_t now, float &mph)
   return false;
 }
 
-bool calculateRearWheelSlip(float frontMph, float rearMph, float &slipPercent)
+float calculateRearWheelSlip(float frontMph, float rearMph)
 {
   constexpr float minimumReferenceMph = 5.0f;
   if (frontMph < minimumReferenceMph)
-    return false;
+    return 0.0f;
 
-  slipPercent = std::fmax(0.0f, (rearMph - frontMph) / frontMph * 100.0f);
-  return true;
+  return std::fmax(0.0f, (rearMph - frontMph) / frontMph * 100.0f);
 }
 
 // Keep the original schedule phase and skip missed ticks rather than bursting.
@@ -403,11 +402,9 @@ void publishWheelSpeeds()
 
   const float frontMph = (mph[0] + mph[1]) * 0.5f;
   const float rearMph = (mph[2] + mph[3]) * 0.5f;
-  float slipPercent;
-  if (allValid && calculateRearWheelSlip(frontMph, rearMph, slipPercent))
-    queueHolleyFloat(HolleyRearWheelSlip, slipPercent);
-  else
-    discardHolleyOutput(HolleyRearWheelSlip);
+  // Keep the Holley input live while wheel data is missing or being rebuilt.
+  const float slipPercent = allValid ? calculateRearWheelSlip(frontMph, rearMph) : 0.0f;
+  queueHolleyFloat(HolleyRearWheelSlip, slipPercent);
 }
 
 void translateGmFrame(const twai_message_t &frame)

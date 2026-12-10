@@ -114,8 +114,9 @@ Rear wheel slip is sent as a percentage on **CAN Serial 2, Input #5**
 (extended ID `0x1E212002`) at approximately 50 Hz. Use a numeric input with units
 `%`. The estimate is 100 × (rear axle average MPH − front axle average MPH) /
 front axle average MPH, with negative results reported as zero. Values above
-100% are possible. The gateway requires all four wheel readings to be current
-and the front average to be at least 5 MPH.
+100% are possible. The gateway continues sending 0% whenever the front
+average is below 5 MPH or any wheel reading is unavailable, including
+startup and while the rolling window rebuilds.
 
 ## Holley airflow and crank power estimates
 
@@ -218,8 +219,8 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 | `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
-| `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Affected channels and rear slip stop and recover after the rolling window refills. |
-| `rear-slip` | Zero slip at equal speeds or with slower rear wheels, positive slip with faster rear wheels, and suppression below the 5 MPH reference threshold |
+| `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Affected wheel channels pause while rear slip keeps publishing 0%, then measured slip resumes after the rolling window refills. |
+| `rear-slip` | Continuous 0% at a stop, below the 5 MPH front reference threshold, at equal speeds, or with slower rear wheels. Positive slip with faster rear wheels above the threshold. |
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
 
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
