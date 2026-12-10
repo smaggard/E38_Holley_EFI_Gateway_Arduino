@@ -8,6 +8,11 @@ on:
       - "E38_Holley_EFI_Gateway/**"
       - ".github/workflows/firmware-release.yml"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a release from the selected tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -106,7 +111,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish_release == true)
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

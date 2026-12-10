@@ -477,6 +477,8 @@ The tag push starts the workflow. It checks that the tag and application
 binary both match the source version, then publishes the GitHub release
 with the `.bin` and SHA-256 checksum attached. A version with a
 pre-release suffix is published as a pre-release.
+To retry publishing an existing tag manually, select that tag in **Run
+workflow** and enable **Publish a release from the selected tag**.
 
 ## Bench check
 
