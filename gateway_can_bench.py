@@ -41,6 +41,19 @@ GEAR_ID = 0x1E4FD000
 CONVERTER_SLIP_ID = 0x1E515000
 SHAFT_STATUS_ID = 0x0F9
 GEAR_STATUS_ID = 0x1F5
+CONVERTER_PRESSURE_ID = 0x1E521000
+OUTSIDE_AIR_ID = 0x3F1
+OUTSIDE_AIR_OUTPUT = 0x1E212001
+FRONT_WHEEL_ID = 0x0C5
+REAR_WHEEL_ID = 0x0C1
+FRONT_COUNTS_PER_MILE = 34762.31
+REAR_COUNTS_PER_MILE = 20225.35
+WHEEL_OUTPUTS = (0x1E202002, 0x1E206002, 0x1E20A002, 0x1E20E002)
+REAR_SLIP_OUTPUT = 0x1E212002
+WHEEL_INVALID = 0x04
+WHEEL_RESET = 0x08
+WHEEL_SETTLE_SECONDS = 0.45
+AIR_SETTLE_SECONDS = 0.9
 
 # Only Flex Fuel changes during this scenario. None omits that input entirely.
 STATUS_PHASES = (
@@ -70,11 +83,48 @@ TRANSMISSION_PHASES = (
     ("Fourth gear, locked", 0, 4, 2.5, "64 04 00 04 00 00 03 00", FOURTH_LOCKED_SHAFT),
     ("4–3 shift with converter locked", 0, 3, 2.5, "63 03 00 04 00 00 03 00", THIRD_LOCKED_SHAFT),
 )
-SCENARIO_MIN_SECONDS = {
-    "steady": 4.0,
-    "status": WARMUP_SECONDS + PHASE_MIN_SECONDS * len(STATUS_PHASES),
-    "transmission": WARMUP_SECONDS + PHASE_MIN_SECONDS * len(TRANSMISSION_PHASES),
+# Fresh slip takes precedence over pressure. When slip is absent for 500 ms,
+# positive pressure supplies lock state. Each phase holds third gear.
+CONVERTER_PHASES = (
+    ("Slip at 5.0%, no pressure", 5.0, 0, True),
+    ("Slip at 5.01%, positive pressure", 5.01, 40, False),
+    ("Slip stale, positive pressure", None, 40, True),
+    ("Slip stale, no pressure", None, 0, False),
+    ("Slip returns at 5.0%, no pressure", 5.0, 0, True),
+)
+WHEEL_FAULT_PHASES = (
+    ("Rear-left sensor invalid", WHEEL_INVALID),
+    ("Recover after invalid sensor", 0),
+    ("Rear-left counter reset", WHEEL_RESET),
+    ("Recover after counter reset", 0),
+    ("Rear axle frame absent", None),
+    ("Recover after axle frame dropout", 0),
+    ("Rear-left 10-bit counter rollover", 0),
+)
+SLIP_PHASES = (
+    ("Equal axle speeds", 30, 30, 0, 5),
+    ("Rear slower", 30, 27, 0, 0.01),
+    ("Rear faster", 30, 33, 10, 7),
+    ("Front below minimum reference", 4.4, 8.4, None, 0),
+    ("Front above minimum reference", 5.6, 8.4, 50, 35),
+)
+AIR_PHASES = (
+    ("Outside air at 68 F", bytes.fromhex("00 00 00 00 00 00 00 78"), 68),
+    ("Outside-air source absent", None, None),
+    ("Outside air restored at 86 F", bytes.fromhex("00 00 00 00 00 00 00 8C"), 86),
+)
+SCENARIO_PHASE_COUNTS = {
+    "status": len(STATUS_PHASES),
+    "transmission": len(TRANSMISSION_PHASES),
+    "converter": len(CONVERTER_PHASES),
+    "wheel-faults": len(WHEEL_FAULT_PHASES),
+    "rear-slip": len(SLIP_PHASES),
+    "gm-recovery": len(AIR_PHASES),
 }
+SCENARIO_MIN_SECONDS = {"steady": 4.0, **{
+    name: WARMUP_SECONDS + PHASE_MIN_SECONDS * count
+    for name, count in SCENARIO_PHASE_COUNTS.items()
+}}
 
 
 def frame_bytes(can_id, payload, extended=False):
@@ -86,13 +136,13 @@ def holley_value(value, status=0):
     return struct.pack(">f3xB", value, status)
 
 
-def wheel_packet(mph, counts_per_mile, elapsed, sequence):
+def wheel_packet(mph, counts_per_mile, elapsed, sequence, start_count=0, fault_flags=0):
     # The gateway measures elapsed time on receipt; the simulated timestamp
     # here uses an arbitrary 4 us tick and is not a vehicle calibration.
     total = int(mph * counts_per_mile * elapsed / 3600)
     ticks = int(total * 3600 / (mph * counts_per_mile) / 0.000004)
-    flags = ((ticks >> 16) & 3) << 6 | (sequence & 3) << 4
-    return struct.pack(">HH", (flags << 8) | (total & 1023), ticks & 65535)
+    flags = ((ticks >> 16) & 3) << 6 | (sequence & 3) << 4 | fault_flags
+    return struct.pack(">HH", (flags << 8) | ((total + start_count) & 1023), ticks & 65535)
 
 
 def input_schedule(stimulus_hz=10.0):
@@ -101,7 +151,7 @@ def input_schedule(stimulus_hz=10.0):
         (0x4D1, bytes.fromhex("00 00 00 80 00 80 00 00")),
         (0x3D1, bytes.fromhex("00 00 00 00 20 00 00 00")),
         (0x3F9, bytes.fromhex("00 00 00 00 00 00 00 32")),
-        (0x3F1, bytes.fromhex("00 00 00 00 00 00 00 78")),
+        (OUTSIDE_AIR_ID, bytes.fromhex("00 00 00 00 00 00 00 78")),
         (0x1E5, bytes.fromhex("40 FA 60 00 00 00 00 00")),
     ]
     holley_inputs = [
@@ -117,7 +167,7 @@ def input_schedule(stimulus_hz=10.0):
         (0x1E4F9000, 17, 0),     # Input #21, fluid temp in Celsius
         (CONVERTER_SLIP_ID, 2.5, 0),    # Input #28, converter slip %
         (0x1E51D000, 3000, 0),   # Input #30, shaft RPM
-        (0x1E521000, 40, 0),     # Input #31, converter apply pressure %
+        (CONVERTER_PRESSURE_ID, 40, 0),     # Input #31, converter apply pressure %
     ]
 
     stimulus_period = 1.0 / stimulus_hz
@@ -135,8 +185,8 @@ def input_schedule(stimulus_hz=10.0):
         (0, can_id, 0.010, offset,
          lambda t, n, mph=mph, scale=scale: wheel_packet(mph, scale, t, n) * 2)
         for can_id, offset, mph, scale in (
-            (0x0C1, 0.000, 33, 20225.35),
-            (0x0C5, 0.005, 30, 34762.31),
+            (REAR_WHEEL_ID, 0.000, 33, REAR_COUNTS_PER_MILE),
+            (FRONT_WHEEL_ID, 0.005, 30, FRONT_COUNTS_PER_MILE),
         )
     )
     return entries
@@ -159,6 +209,8 @@ class Check:
 
     def observe(self, payload, now):
         self.count += 1
+        if self.expect_silence:
+            return
         if self.previous_time is not None:
             self.intervals.append(now - self.previous_time)
         self.previous_time = now
@@ -221,7 +273,7 @@ def expected_outputs():
     gm = {
         SHAFT_STATUS_ID: Check("GM 0F9 shaft RPM and ratio", bytes.fromhex(THIRD_LOCKED_SHAFT),
                      rate_bounds=(77, 83)),
-        GEAR_STATUS_ID: Check("GM 1F5 third gear, locked", bytes.fromhex("63 03 00 04 00 00 03 00"),
+        GEAR_STATUS_ID: Check("GM 1F5 gear and converter", bytes.fromhex("63 03 00 04 00 00 03 00"),
                      rate_bounds=(38, 42)),
         0x4C9: Check("GM 4C9 transmission temp", bytes.fromhex("40 39 00 00"),
                      rate_bounds=(1.8, 2.2)),
@@ -233,15 +285,15 @@ def expected_outputs():
         0x1E206001: Check("Holley A/C command", 1, 0.001),
         0x1E20A001: Check("Holley A/C pressure (psi)", 101.5228, 0.02),
         0x1E20E001: Check("Holley reduced power", 1, 0.001),
-        0x1E212001: Check("Holley outside air (F)", 68, 0.02),
+        OUTSIDE_AIR_OUTPUT: Check("Holley outside air (F)", 68, 0.02),
         0x1E216001: Check("Holley steering angle (deg)", -90, 0.02),
         POWER_OUTPUT_IDS[0]: Check("Holley torque (lb-ft)", 921.30, 0.5),
         POWER_OUTPUT_IDS[1]: Check("Holley horsepower", 1208.11, 0.5),
-        0x1E202002: Check("Holley left front (MPH)", 30, 2),
-        0x1E206002: Check("Holley right front (MPH)", 30, 2),
-        0x1E20A002: Check("Holley left rear (MPH)", 33, 2),
-        0x1E20E002: Check("Holley right rear (MPH)", 33, 2),
-        0x1E212002: Check("Holley rear slip (%)", 10, 7),
+        WHEEL_OUTPUTS[0]: Check("Holley left front (MPH)", 30, 2),
+        WHEEL_OUTPUTS[1]: Check("Holley right front (MPH)", 30, 2),
+        WHEEL_OUTPUTS[2]: Check("Holley left rear (MPH)", 33, 2),
+        WHEEL_OUTPUTS[3]: Check("Holley right rear (MPH)", 33, 2),
+        REAR_SLIP_OUTPUT: Check("Holley rear slip (%)", 10, 7),
     }
     return {(0, i): check for i, check in gm.items()} | {
         (1, i | CAN_EFF_FLAG): check for i, check in holley.items()
@@ -251,8 +303,11 @@ def expected_outputs():
 @dataclass
 class Phase:
     label: str
-    holley_inputs: dict
+    inputs: dict
     checks: dict
+    settle_seconds: float
+    probe_source: tuple = None
+    probe: object = None
 
 
 @dataclass
@@ -260,7 +315,9 @@ class ShiftHoldCheck:
     sent_at: float = None
     frames: list = field(default_factory=list)
 
-    def observe(self, payload, stamp):
+    def observe(self, key, payload, stamp):
+        if key != (0, SHAFT_STATUS_ID):
+            return
         if self.sent_at is not None and 0 <= stamp - self.sent_at < SHIFT_CAPTURE_SECONDS:
             self.frames.append((stamp - self.sent_at, payload))
 
@@ -306,43 +363,197 @@ class ShiftHoldCheck:
         return not problems
 
 
-def build_phases(scenario, checks):
-    """Move phase-dependent outputs out of the whole-run checks."""
+@dataclass
+class RecoveryCheck:
+    """Check the first live frames before the ordinary phase checks begin."""
+
+    label: str
+    outputs: dict
+    earliest: float
+    latest: float
+    minimum_gap: float = 0.0
+    sent_at: float = None
+    frames: dict = field(default_factory=dict)
+
+    def observe(self, key, payload, stamp):
+        if self.sent_at is not None and key in self.outputs:
+            elapsed = stamp - self.sent_at
+            if 0 <= elapsed <= self.latest + 0.10:
+                self.frames.setdefault(key, []).append((elapsed, payload))
+
+    def print_result(self):
+        problems = []
+        timings = []
+        for key, (expected, tolerance) in self.outputs.items():
+            can_id = key[1] & CAN_ID_MASK
+            frames = self.frames.get(key, [])
+            if not frames:
+                problems.append(f"{can_id:X}: no recovery frames")
+                continue
+            first = frames[0][0]
+            timings.append(f"{can_id:X} at {first * 1000:.1f} ms")
+            if not self.earliest <= first <= self.latest:
+                problems.append(f"{can_id:X}: first frame outside the recovery window")
+            if any(len(data) != 4 or not math.isclose(struct.unpack(">f", data)[0], expected,
+                                                     abs_tol=tolerance, rel_tol=0)
+                   for _, data in frames):
+                problems.append(f"{can_id:X}: unexpected recovery payload")
+            if any(following[0] - previous[0] < self.minimum_gap
+                   for previous, following in zip(frames, frames[1:])):
+                problems.append(f"{can_id:X}: recovery frame burst")
+        print(f"{'FAIL' if problems else 'PASS'} {self.label:30s} {', '.join(timings)}")
+        for problem in problems:
+            print(f"     {problem}")
+        return not problems
+
+
+def holley_key(can_id):
+    return 1, can_id | CAN_EFF_FLAG
+
+
+def phase_checks(checks, outputs):
+    result = {}
+    for key, (value, tolerance) in outputs.items():
+        baseline = checks[key]
+        result[key] = Check(baseline.label, value, tolerance, baseline.rate_bounds,
+                            expect_silence=value is None)
+    return result
+
+
+def transmission_outputs(gear, shaft):
+    return {(0, GEAR_STATUS_ID): (bytes.fromhex(gear), 0),
+            (0, SHAFT_STATUS_ID): (bytes.fromhex(shaft), 0)}
+
+
+def transmission_phases(checks, stimulus_hz):
+    phases = []
+    for label, park, gear, slip, gear_payload, shaft_payload in TRANSMISSION_PHASES:
+        inputs = {holley_key(PARK_ID): holley_value(park),
+                  holley_key(GEAR_ID): holley_value(gear),
+                  holley_key(CONVERTER_SLIP_ID): holley_value(slip)}
+        phases.append(Phase(label, inputs,
+                            phase_checks(checks, transmission_outputs(gear_payload, shaft_payload)),
+                            TRANSMISSION_SETTLE_SECONDS))
+    final_shift = phases[-1]
+    final_shift.settle_seconds = SHIFT_CAPTURE_SECONDS + 1.0 / stimulus_hz
+    final_shift.probe_source = holley_key(GEAR_ID)
+    final_shift.probe = ShiftHoldCheck()
+    return phases
+
+
+def converter_phases(checks):
+    phases = []
+    for label, slip, pressure, locked in CONVERTER_PHASES:
+        inputs = {holley_key(CONVERTER_SLIP_ID): None if slip is None else holley_value(slip),
+                  holley_key(CONVERTER_PRESSURE_ID): holley_value(pressure)}
+        outputs = transmission_outputs(
+            "63 03 00 04 00 00 03 00" if locked else "03 03 00 04 00 00 03 00",
+            THIRD_LOCKED_SHAFT if locked else THIRD_INVALID_SHAFT,
+        )
+        phases.append(Phase(label, inputs, phase_checks(checks, outputs), STATUS_SETTLE_SECONDS))
+    return phases
+
+
+def wheel_fault_phases(checks, phase_seconds):
+    rear_left, rear_right = map(holley_key, WHEEL_OUTPUTS[2:])
+    slip = holley_key(REAR_SLIP_OUTPUT)
+    phases = []
+    rollover_at = WARMUP_SECONDS + (len(WHEEL_FAULT_PHASES) - 0.5) * phase_seconds
+    rollover_bias = -int(33 * REAR_COUNTS_PER_MILE * rollover_at / 3600)
+
+    def rear_packet(elapsed, sequence, fault, bias=0):
+        left = wheel_packet(33, REAR_COUNTS_PER_MILE, elapsed, sequence, bias, fault)
+        right = wheel_packet(33, REAR_COUNTS_PER_MILE, elapsed, sequence)
+        return left + right
+
+    for index, (label, fault) in enumerate(WHEEL_FAULT_PHASES):
+        if fault is None:
+            payload = None
+        else:
+            payload = lambda t, n, fault=fault: rear_packet(t, n, fault, rollover_bias)
+        outputs = {rear_left: (None if fault != 0 else 33, 2),
+                   rear_right: (None if fault is None else 33, 2),
+                   slip: (None if fault != 0 else 10, 7)}
+        phase = Phase(label, {(0, REAR_WHEEL_ID): payload}, phase_checks(checks, outputs),
+                      WHEEL_SETTLE_SECONDS)
+        if index and fault == 0 and WHEEL_FAULT_PHASES[index - 1][1] != 0:
+            recovered = {rear_left: outputs[rear_left], slip: outputs[slip]}
+            if WHEEL_FAULT_PHASES[index - 1][1] is None:
+                recovered[rear_right] = outputs[rear_right]
+            phase.probe_source = (0, REAR_WHEEL_ID)
+            phase.probe = RecoveryCheck("Wheel window rebuilt", recovered, 0.245, 0.400)
+        phases.append(phase)
+    return phases
+
+
+def wheel_segment(mph, scale, phase_start, pulse_count):
+    # Carry the prior phase's fractional pulse count across speed changes.
+    bias = pulse_count - mph * scale * phase_start / 3600
+
+    def payload(elapsed, sequence):
+        total = int(mph * scale * elapsed / 3600 + bias)
+        nominal = int(mph * scale * elapsed / 3600)
+        return wheel_packet(mph, scale, elapsed, sequence, total - nominal) * 2
+
+    return payload
+
+
+def rear_slip_phases(checks, phase_seconds):
+    phases = []
+    front_counts = 30 * FRONT_COUNTS_PER_MILE * WARMUP_SECONDS / 3600
+    rear_counts = 33 * REAR_COUNTS_PER_MILE * WARMUP_SECONDS / 3600
+    for index, (label, front, rear, slip, tolerance) in enumerate(SLIP_PHASES):
+        phase_start = WARMUP_SECONDS + index * phase_seconds
+        inputs = {
+            (0, FRONT_WHEEL_ID): wheel_segment(front, FRONT_COUNTS_PER_MILE, phase_start, front_counts),
+            (0, REAR_WHEEL_ID): wheel_segment(rear, REAR_COUNTS_PER_MILE, phase_start, rear_counts),
+        }
+        front_counts += front * FRONT_COUNTS_PER_MILE * phase_seconds / 3600
+        rear_counts += rear * REAR_COUNTS_PER_MILE * phase_seconds / 3600
+        outputs = {holley_key(can_id): (mph, 2)
+                   for can_id, mph in zip(WHEEL_OUTPUTS, (front, front, rear, rear))}
+        outputs[holley_key(REAR_SLIP_OUTPUT)] = (slip, tolerance)
+        phases.append(Phase(label, inputs, phase_checks(checks, outputs), WHEEL_SETTLE_SECONDS))
+    return phases
+
+
+def gm_recovery_phases(checks):
+    output = holley_key(OUTSIDE_AIR_OUTPUT)
+    source = (0, OUTSIDE_AIR_ID)
+    phases = [
+        Phase(label, {source: payload}, phase_checks(checks, {output: (value, 0.02)}),
+              AIR_SETTLE_SECONDS)
+        for label, payload, value in AIR_PHASES
+    ]
+    phases[-1].probe_source = source
+    phases[-1].probe = RecoveryCheck("Outside-air source recovered", {output: (86, 0.02)},
+                                    0, 0.125, minimum_gap=0.014)
+    return phases
+
+
+def build_phases(scenario, checks, phase_seconds, stimulus_hz):
     if scenario == "status":
-        power_checks = {}
-        for can_id in POWER_OUTPUT_IDS:
-            key = (1, can_id | CAN_EFF_FLAG)
-            power_checks[key] = checks.pop(key)
-        return [
-            Phase(
-                label,
-                {FLEX_FUEL_ID: None if status is None else holley_value(FLEX_FUEL_PERCENT, status)},
-                {key: Check(check.label, check.expected, check.tolerance,
-                            rate_bounds=check.rate_bounds, expect_silence=not should_publish)
-                 for key, check in power_checks.items()},
-            )
-            for label, status, should_publish in STATUS_PHASES
-        ], STATUS_SETTLE_SECONDS
-
+        source = holley_key(FLEX_FUEL_ID)
+        outputs = {holley_key(can_id): checks[holley_key(can_id)].expected
+                   for can_id in POWER_OUTPUT_IDS}
+        phases = []
+        for label, status, should_publish in STATUS_PHASES:
+            inputs = {source: None if status is None else holley_value(FLEX_FUEL_PERCENT, status)}
+            expected = {key: (value if should_publish else None, 0.5)
+                        for key, value in outputs.items()}
+            phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
+        return phases
     if scenario == "transmission":
-        gear_key = (0, GEAR_STATUS_ID)
-        shaft_key = (0, SHAFT_STATUS_ID)
-        gear_check = checks.pop(gear_key)
-        shaft_check = checks.pop(shaft_key)
-        return [
-            Phase(
-                label,
-                {PARK_ID: holley_value(park), GEAR_ID: holley_value(gear),
-                 CONVERTER_SLIP_ID: holley_value(slip)},
-                {gear_key: Check("GM 1F5 gear and converter", bytes.fromhex(gear_payload),
-                                 rate_bounds=gear_check.rate_bounds),
-                 shaft_key: Check(shaft_check.label, bytes.fromhex(shaft_payload),
-                                  rate_bounds=shaft_check.rate_bounds)},
-            )
-            for label, park, gear, slip, gear_payload, shaft_payload in TRANSMISSION_PHASES
-        ], TRANSMISSION_SETTLE_SECONDS
-
-    return [], 0.0
+        return transmission_phases(checks, stimulus_hz)
+    if scenario == "converter":
+        return converter_phases(checks)
+    if scenario == "wheel-faults":
+        return wheel_fault_phases(checks, phase_seconds)
+    if scenario == "rear-slip":
+        return rear_slip_phases(checks, phase_seconds)
+    if scenario == "gm-recovery":
+        return gm_recovery_phases(checks)
+    return []
 
 
 def phase_index_at(elapsed, phase_seconds, phase_count):
@@ -352,15 +563,11 @@ def phase_index_at(elapsed, phase_seconds, phase_count):
 
 def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, scenario="steady"):
     checks = expected_outputs()
-    phases, settle_seconds = build_phases(scenario, checks)
     observation_seconds = duration - WARMUP_SECONDS
-    phase_seconds = observation_seconds / max(1, len(phases))
-    shift_hold = ShiftHoldCheck() if scenario == "transmission" else None
-    phase_settling = [settle_seconds] * len(phases)
-    if shift_hold is not None:
-        # The final phase's regular checks start after the new gear stimulus
-        # and the complete capture window. The hold check covers that window.
-        phase_settling[-1] = SHIFT_CAPTURE_SECONDS + 1.0 / stimulus_hz
+    phase_seconds = observation_seconds / SCENARIO_PHASE_COUNTS.get(scenario, 1)
+    phases = build_phases(scenario, checks, phase_seconds, stimulus_hz)
+    phased_outputs = {key for phase in phases for key in phase.checks}
+    checks = {key: check for key, check in checks.items() if key not in phased_outputs}
     interfaces = (gm_interface, holley_interface)
     sent = [0, 0]
     drops = [0, 0]
@@ -386,7 +593,8 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
             if elapsed >= duration:
                 break
             phase_index = phase_index_at(elapsed, phase_seconds, len(phases))
-            holley_overrides = phases[phase_index].holley_inputs if phase_index is not None else {}
+            phase = phases[phase_index] if phase_index is not None else None
+            overrides = phase.inputs if phase is not None else {}
             for i, (bus, can_id, period, _, payload_at) in enumerate(schedule):
                 if elapsed < due[i]:
                     continue
@@ -394,22 +602,20 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                 skipped = int((elapsed - due[i]) / period) + 1
                 due[i] += skipped * period
                 sequence[i] += skipped
-                if bus == 1 and can_id in holley_overrides:
-                    payload = holley_overrides[can_id]
-                    if payload is None:
-                        continue
-                else:
-                    payload = payload_at(elapsed, sample)
-                # Mark the first third-gear stimulus in the final, locked phase.
-                starts_hold = (shift_hold is not None and shift_hold.sent_at is None
-                               and phase_index == len(phases) - 1 and bus == 1 and can_id == GEAR_ID)
+                key = (bus, can_id | CAN_EFF_FLAG) if bus == 1 else (bus, can_id)
+                stimulus = overrides.get(key, payload_at)
+                if stimulus is None:
+                    continue
+                payload = stimulus(elapsed, sample) if callable(stimulus) else stimulus
+                probe = phase.probe if phase is not None and phase.probe_source == key else None
+                starts_probe = probe is not None and probe.sent_at is None
                 try:
                     packet = frame_bytes(can_id, payload, extended=bus == 1)
-                    if starts_hold:
+                    if starts_probe:
                         send_stamp = time.monotonic() - start
                     buses[bus].send(packet)
-                    if starts_hold:
-                        shift_hold.sent_at = send_stamp
+                    if starts_probe:
+                        probe.sent_at = send_stamp
                     sent[bus] += 1
                 except OSError as error:
                     if error.errno not in (errno.EAGAIN, errno.ENOBUFS):
@@ -433,15 +639,15 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                     stamp = time.monotonic() - start
                     key = (bus, can_id)
                     payload = data[:length]
-                    if shift_hold is not None and key == (0, SHAFT_STATUS_ID):
-                        shift_hold.observe(payload, stamp)
                     check = checks.get(key)
-                    if phases and check is None:
-                        phase_index = phase_index_at(stamp, phase_seconds, len(phases))
-                        if phase_index is not None:
-                            phase_start = WARMUP_SECONDS + phase_index * phase_seconds
-                            if stamp >= phase_start + phase_settling[phase_index]:
-                                check = phases[phase_index].checks.get(key)
+                    receive_phase = phase_index_at(stamp, phase_seconds, len(phases))
+                    if receive_phase is not None:
+                        active = phases[receive_phase]
+                        if active.probe is not None:
+                            active.probe.observe(key, payload, stamp)
+                        phase_start = WARMUP_SECONDS + receive_phase * phase_seconds
+                        if stamp >= phase_start + active.settle_seconds:
+                            check = active.checks.get(key, check)
                     if check is None:
                         continue
                     if verbose:
@@ -454,27 +660,46 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
     if any(drops):
         print(f"Pi TX queue drops: {gm_interface}={drops[0]}, {holley_interface}={drops[1]}")
     results = [check.print_result(observation_seconds) for check in checks.values()]
-    for phase, settling in zip(phases, phase_settling):
+    for phase in phases:
         print(phase.label)
         for check in phase.checks.values():
-            results.append(check.print_result(phase_seconds - settling))
-    if shift_hold is not None:
-        results.append(shift_hold.print_result())
+            results.append(check.print_result(phase_seconds - phase.settle_seconds))
+        if phase.probe is not None:
+            results.append(phase.probe.print_result())
     return 0 if all(results) and not any(drops) else 1
+
+
+def run_all(gm, holley, verbose, stimulus_hz):
+    runs = [("steady", 30.0, 10.0), ("steady", 30.0, 5.0)]
+    runs.extend((name, SCENARIO_MIN_SECONDS[name], stimulus_hz) for name in SCENARIO_PHASE_COUNTS)
+    results = []
+    for name, duration, rate in runs:
+        print(f"\n=== {name} at {rate:g} Hz ===", flush=True)
+        result = run(gm, holley, duration, verbose, rate, name)
+        results.append((name, rate, result))
+    print("\nRegression summary")
+    for name, rate, result in results:
+        print(f"{'PASS' if result == 0 else 'FAIL'} {name} at {rate:g} Hz")
+    return int(any(result for _, _, result in results))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
-    parser.add_argument("--scenario", choices=SCENARIO_MIN_SECONDS, default="steady",
-                        help="check steady traffic, Flex Fuel recovery, or transmission states")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--scenario", choices=SCENARIO_MIN_SECONDS, default="steady",
+                      help="run one scenario (default: steady)")
+    mode.add_argument("--all-tests", action="store_true",
+                      help="run both steady rates and all phased scenarios")
     parser.add_argument("--seconds", type=float,
-                        help="test duration (default: 6 steady, 25.25 status, 15.25 transmission)")
+                        help="duration of a single scenario (default: 6 steady, 2s per phase plus warm-up)")
     parser.add_argument("--stimulus-hz", type=float, choices=(5.0, 10.0), default=10.0,
                         help="change the non-wheel source rate to isolate input-triggered frames")
     parser.add_argument("--verbose", action="store_true", help="print matching raw receive frames")
     args = parser.parse_args()
+    if args.all_tests and args.seconds is not None:
+        parser.error("--seconds applies to a single scenario")
     minimum_seconds = SCENARIO_MIN_SECONDS[args.scenario]
     if args.seconds is None:
         args.seconds = 6.0 if args.scenario == "steady" else minimum_seconds
@@ -486,6 +711,8 @@ def main():
     if not sys.platform.startswith("linux"):
         parser.error("this test opens Linux SocketCAN interfaces")
     try:
+        if args.all_tests:
+            return run_all(args.gm, args.holley, args.verbose, args.stimulus_hz)
         return run(args.gm, args.holley, args.seconds, args.verbose, args.stimulus_hz,
                    args.scenario)
     except OSError as error:

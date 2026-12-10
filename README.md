@@ -201,6 +201,33 @@ disconnected during this test.
 python3 gateway_can_bench.py --seconds 6
 ```
 
+Run the full regression suite with:
+
+```bash
+python3 gateway_can_bench.py --all-tests
+```
+
+The full run takes about 2½ minutes by default. It runs the 30-second steady
+test at 10 Hz and 5 Hz, then runs each phased test. It prints a summary and
+returns a nonzero exit status if a run fails. Use `--scenario` to run one
+test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
+
+| Scenario | What it verifies |
+|---|---|
+| `steady` | Output values and per-ID timing, including duplicate sends |
+| `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
+| `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
+| `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
+| `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Affected channels and rear slip stop and recover after the rolling window refills. |
+| `rear-slip` | Zero slip at equal speeds or with slower rear wheels, positive slip with faster rear wheels, and suppression below the 5 MPH reference threshold |
+| `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
+
+Each GM wheel frame carries both sensors on one axle. The invalid and reset
+tests change only the left rear sensor record, while a frame dropout exercises
+both rear channels. The rear-slip threshold test brackets 5 MPH with 4.4
+and 5.6 MPH because pulse quantization in the 250 ms window makes an exact
+5 MPH reference unreliable on the Pi bench.
+
 The tester checks the payload and receive rate of each of the 17 gateway
 outputs after a 1.25-second warm-up. Per-ID rate limits detect over- and
 under-transmission, including when extra frames have identical payloads.
