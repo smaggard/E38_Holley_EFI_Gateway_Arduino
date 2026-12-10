@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>E38 / Holley CAN bench</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='bench.css') }}">
+  <script src="{{ url_for('static', filename='bench.js') }}" defer></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="page-width header-content">
+      <div>
+        <p class="context">E38 / Holley EFI gateway</p>
+        <h1>CAN bench tester</h1>
+      </div>
+      <span id="connection" class="connection" role="status">Connecting</span>
+    </div>
+  </header>
+
+  <main class="page-width workspace">
+    <section class="panel settings" aria-labelledby="settings-heading">
+      <h2 id="settings-heading">Test setup</h2>
+      <form id="bench-settings">
+        <label for="scenario">Scenario</label>
+        <select id="scenario" name="scenario">
+          {% for value, label in scenarios.items() %}
+          <option value="{{ value }}" data-minimum="{{ minimums.get(value, '') }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+        <p class="field-note" id="scenario-note">Runs every scenario in about 2½ minutes.</p>
+        <fieldset class="interfaces">
+          <legend>SocketCAN interfaces</legend>
+          <div class="field">
+            <label for="gm">GM</label>
+            <input id="gm" name="gm" value="can0" required maxlength="15"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,14}" spellcheck="false">
+            <span class="field-note">500 kbps</span>
+          </div>
+          <div class="field">
+            <label for="holley">Holley</label>
+            <input id="holley" name="holley" value="can1" required maxlength="15"
+                   pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,14}" spellcheck="false">
+            <span class="field-note">1 Mbps</span>
+          </div>
+        </fieldset>
+        <label for="stimulus">Non-wheel stimulus</label>
+        <select id="stimulus" name="stimulus">
+          <option value="10">10 Hz</option>
+          <option value="5">5 Hz</option>
+        </select>
+        <p id="stimulus-note" class="field-note">Steady tests run at both rates in the full suite.</p>
+        <div id="duration-field" class="field" hidden>
+          <label for="seconds">Duration in seconds <span class="muted">(optional)</span></label>
+          <input type="number" id="seconds" name="seconds" step="any">
+        </div>
+        <div class="actions">
+          <button id="start" class="primary" type="submit">Run tests</button>
+          <button id="stop" type="button" disabled>Stop</button>
+        </div>
+        <p id="action-error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="panel results" aria-labelledby="results-heading">
+      <div class="results-header">
+        <div>
+          <h2 id="results-heading">Run results</h2>
+          <p id="run-label">No run selected</p>
+        </div>
+        <span id="run-status" class="badge idle" role="status">Ready</span>
+      </div>
+
+      <dl class="metrics">
+        <div><dt>Elapsed</dt><dd id="elapsed">—</dd></div>
+        <div><dt>Passed</dt><dd id="passed" class="pass-value">—</dd></div>
+        <div><dt>Failed</dt><dd id="failed" class="fail-value">—</dd></div>
+      </dl>
+
+      <div class="console-toolbar">
+        <div class="filters" role="group" aria-label="Filter test output">
+          <button type="button" id="show-all" aria-pressed="true">All output</button>
+          <button type="button" id="show-failures" aria-pressed="false">Failures</button>
+        </div>
+        <button type="button" id="copy" class="copy" disabled>Save log</button>
+      </div>
+      <div id="console" class="console" tabindex="0" aria-label="Test output">
+        <p id="empty-log">Test output will appear here.</p>
+        <div id="log-lines"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="page-width">Run on an isolated CAN bench with both interfaces up.</footer>
+</body>
+</html>

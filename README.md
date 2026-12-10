@@ -358,6 +358,35 @@ checks at 10 Hz non-wheel stimulus, after a 1.25-second warm-up.
 | GM `0x77F` diagnostics | 1.0 Hz | 59 / 59 |
 | All 13 Holley outputs | 50.8 Hz per ID | Every checked frame matched its tolerance |
 
+## Raspberry Pi browser bench
+
+The Flask app runs the same bench script and displays pass and fail checks
+in color as output arrives. You can choose the full suite or an individual
+scenario, stop an active test, and save the output as a text file. The app
+runs one test at a time. Use the same isolated CAN bench and interface setup
+as for the command-line tester.
+
+On the Pi, from the directory containing `gateway_can_web.py`:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-web.txt
+.venv/bin/python gateway_can_web.py
+```
+
+Open `http://localhost:8000` on the Pi. To use a browser on another computer,
+leave the app running on the Pi and open an SSH tunnel from that computer:
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 USER@PI_HOST
+```
+
+Then open `http://localhost:8000` on that computer. For direct access on a
+trusted bench network, start the app with `--host 0.0.0.0` and open
+`http://PI_HOST:8000`. Use the username `bench` and the generated password
+printed on the Pi. Set `BENCH_WEB_PASSWORD` before launch to supply your own
+password. Direct browser access uses HTTP.
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with
