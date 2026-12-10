@@ -213,9 +213,10 @@ under-transmission, including when extra frames have identical payloads.
 | GM `0x77F` | 0.9–1.1 Hz |
 | Each Holley output | 47–54 Hz |
 
-The tester allows a one-frame margin when comparing the count to these limits. It also reports median and mean receive
-timing. Use `--verbose` to print matching raw frames
-or `--gm` and `--holley` to override the default interface names.
+The tester allows a one-frame margin when comparing the count to these
+limits. It also reports median and mean receive timing. Use `--verbose`
+to print matching raw frames or `--gm` and `--holley` to override the
+default interface names.
 
 If the tester reports unexpected frames, compare two source rates:
 
@@ -245,22 +246,34 @@ checking both outputs. The other 15 outputs are checked throughout the run.
 Both scenarios return a nonzero exit status if any check fails or if the Pi
 drops a send due to a full transmit queue.
 
-### Passing Raspberry Pi bench runs
+### Passing Raspberry Pi regression runs
 
-With the 19 ms Holley setting and the old Python converter stopped, all
-17 output checks passed in both 30-second runs, at 10 Hz and 5 Hz
-non-wheel stimulus rates.
+With the 19 ms Holley spacing, both 30-second steady runs passed all 17
+payload and timing checks at 10 Hz and 5 Hz non-wheel stimulus. Every
+received frame matched its expected payload or value tolerance, and every
+output stayed within its receive-rate limits.
 
-| Output | Measured rate | Result in both runs |
-|---|---:|---|
-| GM `0x0F9` | 80.0 Hz | 2,300 of 2,300 frames matched per run |
-| GM `0x1F5` | 40.0 Hz | 1,150 of 1,150 locked third-gear frames matched per run |
-| GM `0x4C9` | 2.0 Hz | All temperature frames matched |
-| GM `0x77F` | 1.0 Hz | All diagnostic frames matched |
-| All 13 Holley outputs | 50.8 Hz mean per ID | All value checks passed, including four wheel speeds and rear slip |
+| Output | Mean receive rate | Median receive gap | Frames matched at 10 Hz | Frames matched at 5 Hz |
+|---|---:|---:|---:|---:|
+| GM `0x0F9` shaft speed and torque ratio | 80.0 Hz | 12.5 ms | 2,300 / 2,300 | 2,300 / 2,300 |
+| GM `0x1F5` third gear, converter locked | 40.0 Hz | 25.0 ms | 1,150 / 1,150 | 1,150 / 1,150 |
+| GM `0x4C9` transmission temperature | 2.0 Hz | 500.0 ms | 58 / 58 | 57 / 57 |
+| GM `0x77F` diagnostics | 1.0 Hz | 1,000.0 ms | 29 / 29 | 29 / 29 |
+| All 13 Holley outputs | 50.8 Hz per ID | 19.8–19.9 ms | All frames matched | All frames matched |
 
 The earlier extra unlocked `0x1F5` frames disappeared after stopping
-the old converter. These were isolated bench tests.
+the old Python converter.
+
+The 25.25-second Holley status run at 10 Hz stimulus passed all 39 checks.
+The other 15 gateway outputs passed their payload and timing checks
+throughout the run.
+
+| Flex Fuel Input #2 condition | Observed torque and horsepower outputs |
+|---|---|
+| E80 with status 0, 21, 23, or 33 | Both published at 921.30 lb-ft and 1,208.11 hp |
+| Rejected status 1, 20, or 32 | Zero frames on both output IDs after the 800 ms settling window |
+| Flex Fuel input absent | Zero frames on both output IDs after the settling window |
+| Valid data returned after each rejection or dropout | Both outputs resumed at the expected values |
 
 ### Post-refactor 60-second bench run
 
