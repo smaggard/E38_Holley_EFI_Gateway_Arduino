@@ -205,6 +205,19 @@ The tester checks 17 gateway outputs and reports received values, pass/fail,
 and median receive intervals. Use `--verbose` to print matching raw frames
 or `--gm` and `--holley` to override the default interface names.
 
+If the tester reports unexpected frames, compare two source rates:
+
+```bash
+python3 gateway_can_bench.py --seconds 30 --stimulus-hz 10
+python3 gateway_can_bench.py --seconds 30 --stimulus-hz 5
+```
+
+This varies only the simulated non-wheel input rate. The wheel stimulus
+remains at 100 Hz per GM wheel message. If the unexpected output rate tracks
+the stimulus rate, that points to an input-triggered transmit path. The
+report shows the mean receive rate, the first mismatch time, and the most
+common unexpected payloads.
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with

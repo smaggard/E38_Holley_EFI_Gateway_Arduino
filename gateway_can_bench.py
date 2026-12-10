@@ -2,6 +2,7 @@
 """Exercise the E38/Holley gateway on an isolated two-bus SocketCAN bench."""
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 import errno
@@ -40,7 +41,7 @@ def wheel_packet(mph, counts_per_mile, elapsed, sequence):
     return struct.pack(">HH", (flags << 8) | (total & 1023), ticks & 65535)
 
 
-def input_schedule():
+def input_schedule(stimulus_hz=10.0):
     """Return (bus, ID, period, start offset, payload function) entries."""
     gm_inputs = [
         (0x4D1, bytes.fromhex("00 00 00 80 00 80 00 00")),
@@ -65,12 +66,13 @@ def input_schedule():
         (0x1E521000, 40, 0),     # Input #31, converter apply pressure %
     ]
 
+    stimulus_period = 1.0 / stimulus_hz
     entries = [
-        (0, can_id, 0.1, 0.003 + i * 0.017, lambda t, n, p=payload: p)
+        (0, can_id, stimulus_period, 0.003 + i * 0.017, lambda t, n, p=payload: p)
         for i, (can_id, payload) in enumerate(gm_inputs)
     ]
     entries.extend(
-        (1, can_id, 0.1, 0.002 + i * 0.007,
+        (1, can_id, stimulus_period, 0.002 + i * 0.007,
          lambda t, n, p=holley_value(value, status): p)
         for i, (can_id, value, status) in enumerate(holley_inputs)
     )
@@ -96,6 +98,8 @@ class Check:
     last: object = None
     previous_time: float = None
     intervals: list = field(default_factory=list)
+    mismatches: Counter = field(default_factory=Counter)
+    first_mismatch_time: float = None
 
     def observe(self, payload, now):
         self.count += 1
@@ -113,6 +117,10 @@ class Check:
             self.last = payload
             match = False
         self.matches += match
+        if not match:
+            self.mismatches[payload] += 1
+            if self.first_mismatch_time is None:
+                self.first_mismatch_time = now
 
     def print_result(self):
         passed = self.count > 0 and self.count == self.matches
@@ -120,13 +128,22 @@ class Check:
         rate = ""
         if self.intervals:
             gap = statistics.median(self.intervals)
-            rate = f", median gap {gap * 1000:.1f} ms"
+            span = sum(self.intervals)
+            mean_rate = f", mean {len(self.intervals) / span:.1f} Hz" if span > 0 else ""
+            rate = f", median gap {gap * 1000:.1f} ms{mean_rate}"
         if self.last is None:
             print(f"{result} {self.label:30s} no frame received")
         else:
             pretty = lambda x: x.hex(" ").upper() if isinstance(x, bytes) else f"{x:.2f}"
             print(f"{result} {self.label:30s} got {pretty(self.last)} "
                   f"(expected {pretty(self.expected)}; {self.matches}/{self.count} matched{rate})")
+            if self.mismatches:
+                print(f"     First mismatch at +{self.first_mismatch_time:.3f}s.")
+                for payload, count in self.mismatches.most_common(8):
+                    message = payload.hex(" ").upper() or "(empty)"
+                    print(f"     Unexpected [{len(payload)}] {message} × {count}")
+                if len(self.mismatches) > 8:
+                    print(f"     {len(self.mismatches) - 8} other unexpected payload variants")
         return passed
 
 
@@ -158,12 +175,12 @@ def expected_outputs():
     }
 
 
-def run(gm_interface, holley_interface, duration, verbose):
+def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0):
     checks = expected_outputs()
     interfaces = (gm_interface, holley_interface)
     sent = [0, 0]
     drops = [0, 0]
-    schedule = input_schedule()
+    schedule = input_schedule(stimulus_hz)
     due = [item[3] for item in schedule]
     sequence = [0] * len(schedule)
     with ExitStack() as resources:
@@ -179,7 +196,8 @@ def run(gm_interface, holley_interface, duration, verbose):
         start = time.monotonic()
         warmup = 1.25
         print(f"Bench test: GM on {gm_interface}, Holley on {holley_interface}; "
-              f"{duration:g}s total, first {warmup:g}s warm-up.")
+              f"{duration:g}s total, first {warmup:g}s warm-up. "
+              f"Non-wheel simulation inputs: {stimulus_hz:g} Hz.")
         while True:
             elapsed = time.monotonic() - start
             if elapsed >= duration:
@@ -236,6 +254,8 @@ def main():
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
     parser.add_argument("--seconds", type=float, default=6.0, help="test duration, at least 4 seconds")
+    parser.add_argument("--stimulus-hz", type=float, choices=(5.0, 10.0), default=10.0,
+                        help="change the non-wheel source rate to isolate input-triggered frames")
     parser.add_argument("--verbose", action="store_true", help="print matching raw receive frames")
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds < 4:
@@ -245,7 +265,7 @@ def main():
     if not sys.platform.startswith("linux"):
         parser.error("this test opens Linux SocketCAN interfaces")
     try:
-        return run(args.gm, args.holley, args.seconds, args.verbose)
+        return run(args.gm, args.holley, args.seconds, args.verbose, args.stimulus_hz)
     except OSError as error:
         print(f"SocketCAN error: {error}. Check that both interfaces are up and the bench is connected.",
               file=sys.stderr)
