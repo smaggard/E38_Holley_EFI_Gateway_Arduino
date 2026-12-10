@@ -196,7 +196,7 @@ async function refresh(){
   const publicationStates=['Waiting for publisher','Blocked by RPM','Blocked by average AFR',
    'Blocked by fuel flow','Blocked by MAP','Blocked by barometric pressure','Blocked by ethanol %',
    'Blocked by zero RPM, fuel flow, MAP, or barometric pressure',
-   'Blocked by a non-finite estimate','Publishing at up to 50 Hz'];
+   'Blocked by a non-finite estimate','Publishing every 19 ms when ready'];
   document.getElementById('powerPublication').textContent=publicationStates[s.powerPublication]||'Publisher status unavailable';
   document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
   document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');

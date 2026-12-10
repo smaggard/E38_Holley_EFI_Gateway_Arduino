@@ -83,13 +83,13 @@ receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
 frames stop, the dashboard ages the previous reading.
 
 The six GM-derived Holley outputs (fuel level, reduced power, A/C command,
-A/C pressure, outside air, and steering angle) each target 50 Hz. The
-gateway repeats the latest valid value at 20 ms intervals until it goes stale.
+A/C pressure, outside air, and steering angle) each target approximately 50 Hz. The gateway can repeat the latest valid
+value after a minimum 19 ms interval until it goes stale.
 Measure spacing between frames with the same CAN ID to check each channel.
 The GM-side transmit intervals are unchanged.
 
-One hardware run after this change recorded one CAN2 transmit timeout over
-300 seconds.
+An earlier 300-second hardware run with the 20 ms setting recorded one
+CAN2 transmit timeout.
 
 ## Individual wheel speeds
 
@@ -103,7 +103,7 @@ counts from GM `0x0C5` and rear wheel pulse counts from `0x0C1`.
 | Left rear | CAN Serial 2, Input #3 | `0x1E20A002` |
 | Right rear | CAN Serial 2, Input #4 | `0x1E20E002` |
 
-Each output targets 50 Hz and reports MPH over a rolling 250 ms pulse-count
+Each output targets approximately 50 Hz and reports MPH over a rolling 250 ms pulse-count
 window. Reset, invalid data, and a receive gap over 100 ms require a new
 window. Starting calibrations are 34,762.31 counts/mile front (55 teeth)
 and 20,225.35 rear (32 teeth), based on nominal 275/55R20 circumference
@@ -111,7 +111,7 @@ and one CAN count per reluctor tooth. Verify against a known road speed
 and adjust for actual rolling circumference if necessary.
 
 Rear wheel slip is sent as a percentage on **CAN Serial 2, Input #5**
-(extended ID `0x1E212002`) at up to 50 Hz. Use a numeric input with units
+(extended ID `0x1E212002`) at approximately 50 Hz. Use a numeric input with units
 `%`. The estimate is 100 × (rear axle average MPH − front axle average MPH) /
 front axle average MPH, with negative results reported as zero. Values above
 100% are possible. The gateway requires all four wheel readings to be current
@@ -132,11 +132,11 @@ by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
 | Crank horsepower (hp) | CAN Serial 1, Input #8 | `0x1E21E001` |
 
 Select the two free channels in the Holley I/O ICF. The gateway sends
-big-endian floats at up to 50 Hz while all six source signals are valid and
+big-endian floats at approximately 50 Hz while all six source signals are valid and
 at most 500 ms old, and stops sending during zero fuel flow or stopped engine.
 Incoming Holley status bytes 1–20 and 32 are rejected. Other status codes
 are accepted, with the normal frame length, range, and freshness checks.
-Each Holley output CAN ID has a minimum 20 ms interval between transmit
+Each Holley output CAN ID has a minimum 19 ms interval between transmit
 attempts. If multiple updates arrive before the next attempt, the gateway
 keeps the latest. These estimates are for display and logging. The dashboard also shows
 calculated airflow and measured post-rotor MAT. MAT is independent of the
@@ -217,6 +217,23 @@ remains at 100 Hz per GM wheel message. If the unexpected output rate tracks
 the stimulus rate, that points to an input-triggered transmit path. The
 report shows the mean receive rate, the first mismatch time, and the most
 common unexpected payloads.
+
+### Passing Raspberry Pi bench runs
+
+With the 19 ms Holley setting and the old Python converter stopped, all
+17 output checks passed in both 30-second runs, at 10 Hz and 5 Hz
+non-wheel stimulus rates.
+
+| Output | Measured rate | Result in both runs |
+|---|---:|---|
+| GM `0x0F9` | 80.0 Hz | 2,300 of 2,300 frames matched per run |
+| GM `0x1F5` | 40.0 Hz | 1,150 of 1,150 locked third-gear frames matched per run |
+| GM `0x4C9` | 2.0 Hz | All temperature frames matched |
+| GM `0x77F` | 1.0 Hz | All diagnostic frames matched |
+| All 13 Holley outputs | 50.8 Hz mean per ID | All value checks passed, including four wheel speeds and rear slip |
+
+The earlier extra unlocked `0x1F5` frames disappeared after stopping
+the old converter. These were isolated bench tests.
 
 ## Bench check
 

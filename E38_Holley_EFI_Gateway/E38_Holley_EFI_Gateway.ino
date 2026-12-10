@@ -144,7 +144,7 @@ bool setupCan2()
 }
 
 // Limit transmit attempts per CAN ID. A newer value replaces a pending one.
-constexpr uint32_t HolleyMinSendIntervalUs = 20000;
+constexpr uint32_t HolleyMinSendIntervalUs = 19000;
 
 struct HolleyOutput
 {
