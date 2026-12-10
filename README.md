@@ -82,6 +82,25 @@ Counterclockwise is positive. The gateway forwards each valid frame it
 receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
 frames stop, the dashboard ages the previous reading.
 
+## Individual wheel speeds
+
+For the rear-wheel-drive Silverado, the gateway reads front wheel pulse
+counts from GM `0x0C5` and rear wheel pulse counts from `0x0C1`.
+
+| Wheel | Holley CAN I/O | Extended CAN ID |
+|---|---|---|
+| Left front | CAN Serial 2, Input #1 | `0x1E202002` |
+| Right front | CAN Serial 2, Input #2 | `0x1E206002` |
+| Left rear | CAN Serial 2, Input #3 | `0x1E20A002` |
+| Right rear | CAN Serial 2, Input #4 | `0x1E20E002` |
+
+Each output targets 50 Hz and reports MPH over a rolling 250 ms pulse-count
+window. Reset, invalid data, and a receive gap over 100 ms require a new
+window. Starting calibrations are 34,762.31 counts/mile front (55 teeth)
+and 20,225.35 rear (32 teeth), based on nominal 275/55R20 circumference
+and one CAN count per reluctor tooth. Verify against a known road speed
+and adjust for actual rolling circumference if necessary.
+
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,

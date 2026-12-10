@@ -32,6 +32,10 @@ enum DashboardPowerReading
   DashboardConverterPressure,
   DashboardTransmissionTemperature,
   DashboardInputShaftSpeed,
+  DashboardLeftFrontSpeed,
+  DashboardRightFrontSpeed,
+  DashboardLeftRearSpeed,
+  DashboardRightRearSpeed,
   DashboardReadingCount
 };
 
@@ -148,7 +152,11 @@ const labels=[
  ['Converter slip (ECU Input #28)','%','0x1E515000'],
  ['Converter apply pressure (ECU Input #31)','%','0x1E521000'],
  ['Transmission oil temperature (ECU Input #21)','°C','0x1E4F9000 → 0x4C9'],
- ['Input shaft speed (ECU Input #30)','rpm','0x1E51D000']];
+ ['Input shaft speed (ECU Input #30)','rpm','0x1E51D000'],
+ ['Left front wheel','mph','0x0C5 → 0x1E202002'],
+ ['Right front wheel','mph','0x0C5 → 0x1E206002'],
+ ['Left rear wheel','mph','0x0C1 → 0x1E20A002'],
+ ['Right rear wheel','mph','0x0C1 → 0x1E20E002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -157,9 +165,9 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i===11||i===12)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12||i>=23)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
- const telemetry=i===9||i>=13;
+ const telemetry=i===9||(i>=13&&i<23);
  const freshnessLimit=i===21?1500:i>=13?500:3000;
  if(telemetry){
   if(r.result!==0)value='—';
@@ -180,7 +188,8 @@ async function refresh(){
   if(!response.ok)throw Error('HTTP '+response.status);
   const s=await response.json();
   document.getElementById('connection').textContent=s.ready?'Connected · Gateway running':'Connected · CAN initialization failed';
-  document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('');
+  document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('')+
+   s.readings.slice(23).map((r,i)=>row(r,i+23)).join('');
   document.getElementById('holley').innerHTML=s.readings.slice(6,9).map((r,i)=>row(r,i+6)).join('');
   const publicationStates=['Waiting for publisher','Blocked by RPM','Blocked by average AFR',
    'Blocked by fuel flow','Blocked by MAP','Blocked by barometric pressure','Blocked by ethanol %',
@@ -188,7 +197,7 @@ async function refresh(){
    'Blocked by a non-finite estimate','Publishing at up to 50 Hz'];
   document.getElementById('powerPublication').textContent=publicationStates[s.powerPublication]||'Publisher status unavailable';
   document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
-  document.getElementById('estimateInputs').innerHTML=s.readings.slice(13).map((r,i)=>row(r,i+13)).join('');
+  document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
    s.errors.toString(16).padStart(2,'0')+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
