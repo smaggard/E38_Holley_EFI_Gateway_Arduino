@@ -275,6 +275,28 @@ throughout the run.
 | Flex Fuel input absent | Zero frames on both output IDs after the settling window |
 | Valid data returned after each rejection or dropout | Both outputs resumed at the expected values |
 
+### Passing transmission bench run
+
+```bash
+python3 gateway_can_bench.py --scenario transmission
+```
+
+The 13.25-second Raspberry Pi run passed all 27 checks at 10 Hz non-wheel
+stimulus. The test held Holley Input #30 at 3,000 RPM and checked each
+transmission phase after a 300 ms settling window. In each phase,
+`0x1F5` matched 68/68 frames with a 25.0 ms median receive gap, and
+`0x0F9` matched 136/136 frames with a 12.5 ms median receive gap.
+The other 15 outputs passed their payload and timing checks throughout.
+
+| Phase | Observed `0x1F5` payload | Observed `0x0F9` payload | Output shaft RPM | Torque ratio |
+|---|---|---|---:|---|
+| Park | `0F 0F 00 01 00 00 00 00` | `00 00 40 00 00 00 00 00` | 0 | Valid zero |
+| Neutral | `0D 0D 00 03 00 00 00 00` | `00 00 40 00 00 00 00 00` | 0 | Valid zero |
+| Reverse | `0E 0E 00 02 00 00 02 00` | `80 00 40 0E 22 00 00 00` | 904.50 | Invalid |
+| Third gear, unlocked | `03 03 00 04 00 00 03 00` | `80 00 40 16 42 00 00 00` | 1,424.50 | Invalid |
+| Fourth gear after the unlocked 3→4 shift | `04 04 00 04 00 00 03 00` | `80 00 40 1C 1F 00 00 00` | 1,799.75 | Invalid |
+| Fourth gear, locked | `64 04 00 04 00 00 03 00` | `01 AB 40 1C 1F 00 00 00` | 1,799.75 | Valid, 1.668:1 |
+
 ### Post-refactor 60-second bench run
 
 Arduino IDE compilation succeeded. With the 19 ms Holley spacing and the
