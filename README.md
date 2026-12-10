@@ -101,6 +101,13 @@ and 20,225.35 rear (32 teeth), based on nominal 275/55R20 circumference
 and one CAN count per reluctor tooth. Verify against a known road speed
 and adjust for actual rolling circumference if necessary.
 
+Rear wheel slip is sent as a percentage on **CAN Serial 2, Input #5**
+(extended ID `0x1E212002`) at up to 50 Hz. Use a numeric input with units
+`%`. The estimate is 100 × (rear axle average MPH − front axle average MPH) /
+front axle average MPH, with negative results reported as zero. Values above
+100% are possible. The gateway requires all four wheel readings to be current
+and the front average to be at least 5 MPH.
+
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,

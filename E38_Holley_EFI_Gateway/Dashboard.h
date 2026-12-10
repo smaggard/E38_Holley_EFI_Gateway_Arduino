@@ -36,6 +36,7 @@ enum DashboardPowerReading
   DashboardRightFrontSpeed,
   DashboardLeftRearSpeed,
   DashboardRightRearSpeed,
+  DashboardRearWheelSlip,
   DashboardReadingCount
 };
 
@@ -156,7 +157,8 @@ const labels=[
  ['Left front wheel','mph','0x0C5 → 0x1E202002'],
  ['Right front wheel','mph','0x0C5 → 0x1E206002'],
  ['Left rear wheel','mph','0x0C1 → 0x1E20A002'],
- ['Right rear wheel','mph','0x0C1 → 0x1E20E002']];
+ ['Right rear wheel','mph','0x0C1 → 0x1E20E002'],
+ ['Rear wheel slip','%','0x1E212002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';

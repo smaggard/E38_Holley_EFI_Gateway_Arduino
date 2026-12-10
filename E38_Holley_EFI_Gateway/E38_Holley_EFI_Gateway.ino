@@ -45,6 +45,7 @@ constexpr unsigned long HolleyLeftFrontSpeed = 0x1E202002UL;  // CAN Serial 2, I
 constexpr unsigned long HolleyRightFrontSpeed = 0x1E206002UL; // CAN Serial 2, Input #2
 constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, Input #3
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
+constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
 constexpr unsigned long HolleyFuelFlow = 0x1E045000UL;
@@ -167,7 +168,8 @@ HolleyOutput holleyOutputs[] = {
   {HolleyLeftFrontSpeed, DashboardLeftFrontSpeed},
   {HolleyRightFrontSpeed, DashboardRightFrontSpeed},
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
-  {HolleyRightRearSpeed, DashboardRightRearSpeed}
+  {HolleyRightRearSpeed, DashboardRightRearSpeed},
+  {HolleyRearWheelSlip, DashboardRearWheelSlip}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -260,15 +262,20 @@ WheelSpeedWindow rearRightWheel{HolleyRightRearSpeed, RearWheelCountsPerMile};
 
 void resetWheelSpeed(WheelSpeedWindow &wheel);
 void updateWheelSpeed(WheelSpeedWindow &wheel, const byte *packet, uint32_t now);
-void publishWheelSpeed(WheelSpeedWindow &wheel, uint32_t now);
+bool calculateWheelSpeed(WheelSpeedWindow &wheel, uint32_t now, float &mph);
+
+void discardHolleyOutput(unsigned long id)
+{
+  for (HolleyOutput &output : holleyOutputs)
+    if (output.id == id)
+      output.pending = false;
+}
 
 void resetWheelSpeed(WheelSpeedWindow &wheel)
 {
   wheel.size = 0;
   wheel.next = 0;
-  for (HolleyOutput &output : holleyOutputs)
-    if (output.id == wheel.outputId)
-      output.pending = false;
+  discardHolleyOutput(wheel.outputId);
 }
 
 void updateWheelSpeed(WheelSpeedWindow &wheel, const byte *packet, uint32_t now)
@@ -304,14 +311,14 @@ void updateWheelSpeed(WheelSpeedWindow &wheel, const byte *packet, uint32_t now)
   }
 }
 
-void publishWheelSpeed(WheelSpeedWindow &wheel, uint32_t now)
+bool calculateWheelSpeed(WheelSpeedWindow &wheel, uint32_t now, float &mph)
 {
   if (wheel.size == 0)
-    return;
+    return false;
   if (now - wheel.latest.timeUs > WheelFrameTimeoutUs)
   {
     resetWheelSpeed(wheel);
-    return;
+    return false;
   }
 
   WheelSpeedSample newer = wheel.latest;
@@ -327,11 +334,22 @@ void publishWheelSpeed(WheelSpeedWindow &wheel, uint32_t now)
       const float counts = float(wheel.latest.totalCounts - older.totalCounts) -
                            fraction * (newer.totalCounts - older.totalCounts);
       constexpr float windowHours = WheelWindowUs / 3600000000.0f;
-      queueHolleyFloat(wheel.outputId, counts / (wheel.countsPerMile * windowHours));
-      return;
+      mph = counts / (wheel.countsPerMile * windowHours);
+      return true;
     }
     newer = older;
   }
+  return false;
+}
+
+bool calculateRearWheelSlip(float frontMph, float rearMph, float &slipPercent)
+{
+  constexpr float minimumReferenceMph = 5.0f;
+  if (frontMph < minimumReferenceMph)
+    return false;
+
+  slipPercent = std::fmax(0.0f, (rearMph - frontMph) / frontMph * 100.0f);
+  return true;
 }
 
 void publishWheelSpeeds()
@@ -343,10 +361,24 @@ void publishWheelSpeeds()
     return;
 
   lastTickUs += (elapsedUs / HolleyMinSendIntervalUs) * HolleyMinSendIntervalUs;
-  publishWheelSpeed(frontLeftWheel, now);
-  publishWheelSpeed(frontRightWheel, now);
-  publishWheelSpeed(rearLeftWheel, now);
-  publishWheelSpeed(rearRightWheel, now);
+  WheelSpeedWindow *const wheels[] = {&frontLeftWheel, &frontRightWheel, &rearLeftWheel, &rearRightWheel};
+  float mph[4]{};
+  bool allValid = true;
+  for (unsigned i = 0; i < 4; ++i)
+  {
+    if (calculateWheelSpeed(*wheels[i], now, mph[i]))
+      queueHolleyFloat(wheels[i]->outputId, mph[i]);
+    else
+      allValid = false;
+  }
+
+  const float frontMph = (mph[0] + mph[1]) * 0.5f;
+  const float rearMph = (mph[2] + mph[3]) * 0.5f;
+  float slipPercent;
+  if (allValid && calculateRearWheelSlip(frontMph, rearMph, slipPercent))
+    queueHolleyFloat(HolleyRearWheelSlip, slipPercent);
+  else
+    discardHolleyOutput(HolleyRearWheelSlip);
 }
 
 void translateGmFrame(const twai_message_t &frame)
