@@ -27,7 +27,13 @@ FLEX_FUEL_ID = 0x1E4AD000
 FLEX_FUEL_PERCENT = 80
 POWER_OUTPUT_IDS = (0x1E21A001, 0x1E21E001)
 STATUS_SETTLE_SECONDS = 0.8
-STATUS_PHASE_SECONDS = 2.0
+PHASE_MIN_SECONDS = 2.0
+TRANSMISSION_SETTLE_SECONDS = 0.3
+PARK_ID = 0x1E52D000
+GEAR_ID = 0x1E4FD000
+CONVERTER_SLIP_ID = 0x1E515000
+SHAFT_STATUS_ID = 0x0F9
+GEAR_STATUS_ID = 0x1F5
 
 # Only Flex Fuel changes during this scenario. None omits that input entirely.
 STATUS_PHASES = (
@@ -44,7 +50,23 @@ STATUS_PHASES = (
     ("Flex Fuel absent", None, False),
     ("Recover after dropout", 23, True),
 )
-STATUS_MIN_SECONDS = WARMUP_SECONDS + STATUS_PHASE_SECONDS * len(STATUS_PHASES)
+# Hold Input #30 at 3,000 RPM. Keep apply pressure positive to verify that
+# fresh slip takes precedence. Each vector contains the complete GM payloads.
+# Columns: label, park flag, actual gear, slip %, 0x1F5, 0x0F9.
+TRANSMISSION_PHASES = (
+    ("Park", 1, 0, 2.5, "0F 0F 00 01 00 00 00 00", "00 00 40 00 00 00 00 00"),
+    ("Neutral", 0, 0, 2.5, "0D 0D 00 03 00 00 00 00", "00 00 40 00 00 00 00 00"),
+    ("Reverse", 0, -1, 2.5, "0E 0E 00 02 00 00 02 00", "80 00 40 0E 22 00 00 00"),
+    ("Third gear, unlocked", 0, 3, 8, "03 03 00 04 00 00 03 00", "80 00 40 16 42 00 00 00"),
+    ("3–4 shift, converter still unlocked", 0, 4, 8,
+     "04 04 00 04 00 00 03 00", "80 00 40 1C 1F 00 00 00"),
+    ("Fourth gear, locked", 0, 4, 2.5, "64 04 00 04 00 00 03 00", "01 AB 40 1C 1F 00 00 00"),
+)
+SCENARIO_MIN_SECONDS = {
+    "steady": 4.0,
+    "status": WARMUP_SECONDS + PHASE_MIN_SECONDS * len(STATUS_PHASES),
+    "transmission": WARMUP_SECONDS + PHASE_MIN_SECONDS * len(TRANSMISSION_PHASES),
+}
 
 
 def frame_bytes(can_id, payload, extended=False):
@@ -82,10 +104,10 @@ def input_schedule(stimulus_hz=10.0):
         (0x1E081000, 101.3529, 0),
         (FLEX_FUEL_ID, FLEX_FUEL_PERCENT, 23),
         (0x1E079000, 125, 0),    # Post-rotor MAT
-        (0x1E52D000, 0, 0),      # Park off
-        (0x1E4FD000, 3, 0),      # Actual gear 3
+        (PARK_ID, 0, 0),      # Park off
+        (GEAR_ID, 3, 0),      # Actual gear 3
         (0x1E4F9000, 17, 0),     # Input #21, fluid temp in Celsius
-        (0x1E515000, 2.5, 0),    # Input #28, converter slip %
+        (CONVERTER_SLIP_ID, 2.5, 0),    # Input #28, converter slip %
         (0x1E51D000, 3000, 0),   # Input #30, shaft RPM
         (0x1E521000, 40, 0),     # Input #31, converter apply pressure %
     ]
@@ -189,9 +211,9 @@ class Check:
 def expected_outputs():
     # Keys are (bus, raw SocketCAN ID including the extended-frame flag).
     gm = {
-        0x0F9: Check("GM 0F9 shaft RPM and ratio", bytes.fromhex("02 1B 40 16 42 00 00 00"),
+        SHAFT_STATUS_ID: Check("GM 0F9 shaft RPM and ratio", bytes.fromhex("02 1B 40 16 42 00 00 00"),
                      rate_bounds=(77, 83)),
-        0x1F5: Check("GM 1F5 third gear, locked", bytes.fromhex("63 03 00 04 00 00 03 00"),
+        GEAR_STATUS_ID: Check("GM 1F5 third gear, locked", bytes.fromhex("63 03 00 04 00 00 03 00"),
                      rate_bounds=(38, 42)),
         0x4C9: Check("GM 4C9 transmission temp", bytes.fromhex("40 39 00 00"),
                      rate_bounds=(1.8, 2.2)),
@@ -218,25 +240,62 @@ def expected_outputs():
     }
 
 
-def status_phase_at(elapsed, phase_seconds):
+@dataclass
+class Phase:
+    label: str
+    holley_inputs: dict
+    checks: dict
+
+
+def build_phases(scenario, checks):
+    """Move phase-dependent outputs out of the whole-run checks."""
+    if scenario == "status":
+        power_checks = {}
+        for can_id in POWER_OUTPUT_IDS:
+            key = (1, can_id | CAN_EFF_FLAG)
+            power_checks[key] = checks.pop(key)
+        return [
+            Phase(
+                label,
+                {FLEX_FUEL_ID: None if status is None else holley_value(FLEX_FUEL_PERCENT, status)},
+                {key: Check(check.label, check.expected, check.tolerance,
+                            rate_bounds=check.rate_bounds, expect_silence=not should_publish)
+                 for key, check in power_checks.items()},
+            )
+            for label, status, should_publish in STATUS_PHASES
+        ], STATUS_SETTLE_SECONDS
+
+    if scenario == "transmission":
+        gear_key = (0, GEAR_STATUS_ID)
+        shaft_key = (0, SHAFT_STATUS_ID)
+        gear_check = checks.pop(gear_key)
+        shaft_check = checks.pop(shaft_key)
+        return [
+            Phase(
+                label,
+                {PARK_ID: holley_value(park), GEAR_ID: holley_value(gear),
+                 CONVERTER_SLIP_ID: holley_value(slip)},
+                {gear_key: Check("GM 1F5 gear and converter", bytes.fromhex(gear_payload),
+                                 rate_bounds=gear_check.rate_bounds),
+                 shaft_key: Check(shaft_check.label, bytes.fromhex(shaft_payload),
+                                  rate_bounds=shaft_check.rate_bounds)},
+            )
+            for label, park, gear, slip, gear_payload, shaft_payload in TRANSMISSION_PHASES
+        ], TRANSMISSION_SETTLE_SECONDS
+
+    return [], 0.0
+
+
+def phase_index_at(elapsed, phase_seconds, phase_count):
     index = math.floor((elapsed - WARMUP_SECONDS) / phase_seconds)
-    return index if 0 <= index < len(STATUS_PHASES) else None
+    return index if 0 <= index < phase_count else None
 
 
 def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, scenario="steady"):
     checks = expected_outputs()
+    phases, settle_seconds = build_phases(scenario, checks)
     observation_seconds = duration - WARMUP_SECONDS
-    phase_seconds = observation_seconds / len(STATUS_PHASES)
-    status_checks = []
-    if scenario == "status":
-        power_checks = {key: checks.pop(key) for key in
-                        ((1, can_id | CAN_EFF_FLAG) for can_id in POWER_OUTPUT_IDS)}
-        for _, _, should_publish in STATUS_PHASES:
-            status_checks.append({
-                key: Check(check.label, check.expected, check.tolerance,
-                           expect_silence=not should_publish)
-                for key, check in power_checks.items()
-            })
+    phase_seconds = observation_seconds / max(1, len(phases))
     interfaces = (gm_interface, holley_interface)
     sent = [0, 0]
     drops = [0, 0]
@@ -261,7 +320,8 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
             elapsed = time.monotonic() - start
             if elapsed >= duration:
                 break
-            phase = status_phase_at(elapsed, phase_seconds) if status_checks else None
+            phase_index = phase_index_at(elapsed, phase_seconds, len(phases))
+            holley_overrides = phases[phase_index].holley_inputs if phase_index is not None else {}
             for i, (bus, can_id, period, _, payload_at) in enumerate(schedule):
                 if elapsed < due[i]:
                     continue
@@ -269,11 +329,10 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                 skipped = int((elapsed - due[i]) / period) + 1
                 due[i] += skipped * period
                 sequence[i] += skipped
-                if phase is not None and bus == 1 and can_id == FLEX_FUEL_ID:
-                    status = STATUS_PHASES[phase][1]
-                    if status is None:
+                if bus == 1 and can_id in holley_overrides:
+                    payload = holley_overrides[can_id]
+                    if payload is None:
                         continue
-                    payload = holley_value(FLEX_FUEL_PERCENT, status)
                 else:
                     payload = payload_at(elapsed, sample)
                 try:
@@ -301,12 +360,12 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                     stamp = time.monotonic() - start
                     key = (bus, can_id)
                     check = checks.get(key)
-                    if status_checks and check is None:
-                        phase = status_phase_at(stamp, phase_seconds)
-                        if phase is not None:
-                            phase_start = WARMUP_SECONDS + phase * phase_seconds
-                            if stamp >= phase_start + STATUS_SETTLE_SECONDS:
-                                check = status_checks[phase].get(key)
+                    if phases and check is None:
+                        phase_index = phase_index_at(stamp, phase_seconds, len(phases))
+                        if phase_index is not None:
+                            phase_start = WARMUP_SECONDS + phase_index * phase_seconds
+                            if stamp >= phase_start + settle_seconds:
+                                check = phases[phase_index].checks.get(key)
                     if check is None:
                         continue
                     payload = data[:length]
@@ -320,10 +379,10 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
     if any(drops):
         print(f"Pi TX queue drops: {gm_interface}={drops[0]}, {holley_interface}={drops[1]}")
     results = [check.print_result(observation_seconds) for check in checks.values()]
-    for (label, _, _), phase_checks in zip(STATUS_PHASES, status_checks):
-        print(label)
-        for check in phase_checks.values():
-            results.append(check.print_result(phase_seconds - STATUS_SETTLE_SECONDS))
+    for phase in phases:
+        print(phase.label)
+        for check in phase.checks.values():
+            results.append(check.print_result(phase_seconds - settle_seconds))
     return 0 if all(results) and not any(drops) else 1
 
 
@@ -331,17 +390,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
-    parser.add_argument("--scenario", choices=("steady", "status"), default="steady",
-                        help="check steady traffic or Flex Fuel status and recovery")
+    parser.add_argument("--scenario", choices=SCENARIO_MIN_SECONDS, default="steady",
+                        help="check steady traffic, Flex Fuel recovery, or transmission states")
     parser.add_argument("--seconds", type=float,
-                        help=f"test duration (default: 6 steady, {STATUS_MIN_SECONDS:g} status)")
+                        help="test duration (default: 6 steady, 25.25 status, 13.25 transmission)")
     parser.add_argument("--stimulus-hz", type=float, choices=(5.0, 10.0), default=10.0,
                         help="change the non-wheel source rate to isolate input-triggered frames")
     parser.add_argument("--verbose", action="store_true", help="print matching raw receive frames")
     args = parser.parse_args()
-    minimum_seconds = STATUS_MIN_SECONDS if args.scenario == "status" else 4.0
+    minimum_seconds = SCENARIO_MIN_SECONDS[args.scenario]
     if args.seconds is None:
-        args.seconds = STATUS_MIN_SECONDS if args.scenario == "status" else 6.0
+        args.seconds = 6.0 if args.scenario == "steady" else minimum_seconds
     if not math.isfinite(args.seconds) or args.seconds < minimum_seconds:
         parser.error(f"--seconds must be a finite number of at least {minimum_seconds:g} "
                      f"for the {args.scenario} scenario")
