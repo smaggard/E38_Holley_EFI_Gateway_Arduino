@@ -455,6 +455,29 @@ regression suite** in the Flask app.
 | `rear-slip` | 10 Hz | PASS |
 | `gm-recovery` | 10 Hz | PASS |
 
+## Automated firmware builds and releases
+
+GitHub Actions builds the ESP-CAN-X2 OTA application binary after firmware
+changes reach `main`. To build it on demand, open **Actions → Firmware
+build and release → Run workflow**. The completed run has a `gateway-ota`
+artifact containing the OTA `.bin` and its SHA-256 checksum.
+
+To publish a release, first update `GATEWAY_FIRMWARE_VERSION` in
+`FirmwareVersion.h` and merge or push that change to `main`. Then tag the
+matching commit. For example, if the firmware version is `1.0.2`:
+
+```bash
+git switch main
+git pull --ff-only
+git tag v1.0.2
+git push origin v1.0.2
+```
+
+The tag push starts the workflow. It checks that the tag and application
+binary both match the source version, then publishes the GitHub release
+with the `.bin` and SHA-256 checksum attached. A version with a
+pre-release suffix is published as a pre-release.
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with
