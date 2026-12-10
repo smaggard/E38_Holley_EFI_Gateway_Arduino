@@ -29,6 +29,13 @@ POWER_OUTPUT_IDS = (0x1E21A001, 0x1E21E001)
 STATUS_SETTLE_SECONDS = 0.8
 PHASE_MIN_SECONDS = 2.0
 TRANSMISSION_SETTLE_SECONDS = 0.3
+SHIFT_CAPTURE_SECONDS = 0.6
+SHIFT_HOLD_MIN_SECONDS = 0.498  # Allow 2 ms for millisecond clock granularity and drift.
+SHIFT_HOLD_MAX_SECONDS = 0.550  # Allow the next 0x0F9 tick plus bench scheduling latency.
+SHIFT_FRAME_GAP_MAX_SECONDS = 0.040
+THIRD_LOCKED_SHAFT = "02 1B 40 16 42 00 00 00"
+FOURTH_LOCKED_SHAFT = "01 AB 40 1C 1F 00 00 00"
+THIRD_INVALID_SHAFT = "80 00 40 16 42 00 00 00"
 PARK_ID = 0x1E52D000
 GEAR_ID = 0x1E4FD000
 CONVERTER_SLIP_ID = 0x1E515000
@@ -57,10 +64,11 @@ TRANSMISSION_PHASES = (
     ("Park", 1, 0, 2.5, "0F 0F 00 01 00 00 00 00", "00 00 40 00 00 00 00 00"),
     ("Neutral", 0, 0, 2.5, "0D 0D 00 03 00 00 00 00", "00 00 40 00 00 00 00 00"),
     ("Reverse", 0, -1, 2.5, "0E 0E 00 02 00 00 02 00", "80 00 40 0E 22 00 00 00"),
-    ("Third gear, unlocked", 0, 3, 8, "03 03 00 04 00 00 03 00", "80 00 40 16 42 00 00 00"),
+    ("Third gear, unlocked", 0, 3, 8, "03 03 00 04 00 00 03 00", THIRD_INVALID_SHAFT),
     ("3–4 shift, converter still unlocked", 0, 4, 8,
      "04 04 00 04 00 00 03 00", "80 00 40 1C 1F 00 00 00"),
-    ("Fourth gear, locked", 0, 4, 2.5, "64 04 00 04 00 00 03 00", "01 AB 40 1C 1F 00 00 00"),
+    ("Fourth gear, locked", 0, 4, 2.5, "64 04 00 04 00 00 03 00", FOURTH_LOCKED_SHAFT),
+    ("4–3 shift with converter locked", 0, 3, 2.5, "63 03 00 04 00 00 03 00", THIRD_LOCKED_SHAFT),
 )
 SCENARIO_MIN_SECONDS = {
     "steady": 4.0,
@@ -211,7 +219,7 @@ class Check:
 def expected_outputs():
     # Keys are (bus, raw SocketCAN ID including the extended-frame flag).
     gm = {
-        SHAFT_STATUS_ID: Check("GM 0F9 shaft RPM and ratio", bytes.fromhex("02 1B 40 16 42 00 00 00"),
+        SHAFT_STATUS_ID: Check("GM 0F9 shaft RPM and ratio", bytes.fromhex(THIRD_LOCKED_SHAFT),
                      rate_bounds=(77, 83)),
         GEAR_STATUS_ID: Check("GM 1F5 third gear, locked", bytes.fromhex("63 03 00 04 00 00 03 00"),
                      rate_bounds=(38, 42)),
@@ -245,6 +253,57 @@ class Phase:
     label: str
     holley_inputs: dict
     checks: dict
+
+
+@dataclass
+class ShiftHoldCheck:
+    sent_at: float = None
+    frames: list = field(default_factory=list)
+
+    def observe(self, payload, stamp):
+        if self.sent_at is not None and 0 <= stamp - self.sent_at < SHIFT_CAPTURE_SECONDS:
+            self.frames.append((stamp - self.sent_at, payload))
+
+    def print_result(self):
+        previous = bytes.fromhex(FOURTH_LOCKED_SHAFT)
+        held = bytes.fromhex(THIRD_INVALID_SHAFT)
+        restored = bytes.fromhex(THIRD_LOCKED_SHAFT)
+        invalid_times = []
+        restored_at = None
+        problems = []
+        for elapsed, payload in self.frames:
+            if payload == held and restored_at is None:
+                invalid_times.append(elapsed)
+            elif payload == restored:
+                if restored_at is None:
+                    restored_at = elapsed
+            elif payload != previous or elapsed > 0.050 or invalid_times or restored_at is not None:
+                problems.append(f"unexpected {payload.hex(' ').upper()} at {elapsed * 1000:.1f} ms")
+                break
+
+        if self.sent_at is None:
+            problems.append("no new-gear stimulus was sent")
+        if not invalid_times or invalid_times[0] > 0.050:
+            problems.append("no invalid third-gear frame within 50 ms")
+        if restored_at is None:
+            problems.append("valid third-gear ratio never restored within the capture window")
+        elif not SHIFT_HOLD_MIN_SECONDS <= restored_at <= SHIFT_HOLD_MAX_SECONDS:
+            problems.append(f"valid third-gear ratio appeared at {restored_at * 1000:.1f} ms "
+                            "(expected 498–550 ms)")
+        if invalid_times:
+            times = invalid_times + ([restored_at] if restored_at is not None else [])
+            if any(second - first > SHIFT_FRAME_GAP_MAX_SECONDS
+                   for first, second in zip(times, times[1:])):
+                problems.append("gap over 40 ms while observing the hold")
+
+        if problems:
+            print("FAIL GM 0F9 locked-shift hold")
+            for problem in problems:
+                print(f"     {problem}")
+        else:
+            print(f"PASS GM 0F9 locked-shift hold        {len(invalid_times)} invalid frames; "
+                  f"valid ratio restored at {restored_at * 1000:.1f} ms")
+        return not problems
 
 
 def build_phases(scenario, checks):
@@ -296,6 +355,12 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
     phases, settle_seconds = build_phases(scenario, checks)
     observation_seconds = duration - WARMUP_SECONDS
     phase_seconds = observation_seconds / max(1, len(phases))
+    shift_hold = ShiftHoldCheck() if scenario == "transmission" else None
+    phase_settling = [settle_seconds] * len(phases)
+    if shift_hold is not None:
+        # The final phase's regular checks start after the new gear stimulus
+        # and the complete capture window. The hold check covers that window.
+        phase_settling[-1] = SHIFT_CAPTURE_SECONDS + 1.0 / stimulus_hz
     interfaces = (gm_interface, holley_interface)
     sent = [0, 0]
     drops = [0, 0]
@@ -335,8 +400,16 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                         continue
                 else:
                     payload = payload_at(elapsed, sample)
+                # Mark the first third-gear stimulus in the final, locked phase.
+                starts_hold = (shift_hold is not None and shift_hold.sent_at is None
+                               and phase_index == len(phases) - 1 and bus == 1 and can_id == GEAR_ID)
                 try:
-                    buses[bus].send(frame_bytes(can_id, payload, extended=bus == 1))
+                    packet = frame_bytes(can_id, payload, extended=bus == 1)
+                    if starts_hold:
+                        send_stamp = time.monotonic() - start
+                    buses[bus].send(packet)
+                    if starts_hold:
+                        shift_hold.sent_at = send_stamp
                     sent[bus] += 1
                 except OSError as error:
                     if error.errno not in (errno.EAGAIN, errno.ENOBUFS):
@@ -359,16 +432,18 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
                         continue
                     stamp = time.monotonic() - start
                     key = (bus, can_id)
+                    payload = data[:length]
+                    if shift_hold is not None and key == (0, SHAFT_STATUS_ID):
+                        shift_hold.observe(payload, stamp)
                     check = checks.get(key)
                     if phases and check is None:
                         phase_index = phase_index_at(stamp, phase_seconds, len(phases))
                         if phase_index is not None:
                             phase_start = WARMUP_SECONDS + phase_index * phase_seconds
-                            if stamp >= phase_start + settle_seconds:
+                            if stamp >= phase_start + phase_settling[phase_index]:
                                 check = phases[phase_index].checks.get(key)
                     if check is None:
                         continue
-                    payload = data[:length]
                     if verbose:
                         print(f"{stamp:8.3f} {interfaces[bus]} "
                               f"{can_id & CAN_ID_MASK:03X} [{length}] {payload.hex(' ').upper()}")
@@ -379,10 +454,12 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
     if any(drops):
         print(f"Pi TX queue drops: {gm_interface}={drops[0]}, {holley_interface}={drops[1]}")
     results = [check.print_result(observation_seconds) for check in checks.values()]
-    for phase in phases:
+    for phase, settling in zip(phases, phase_settling):
         print(phase.label)
         for check in phase.checks.values():
-            results.append(check.print_result(phase_seconds - settle_seconds))
+            results.append(check.print_result(phase_seconds - settling))
+    if shift_hold is not None:
+        results.append(shift_hold.print_result())
     return 0 if all(results) and not any(drops) else 1
 
 
@@ -393,7 +470,7 @@ def main():
     parser.add_argument("--scenario", choices=SCENARIO_MIN_SECONDS, default="steady",
                         help="check steady traffic, Flex Fuel recovery, or transmission states")
     parser.add_argument("--seconds", type=float,
-                        help="test duration (default: 6 steady, 25.25 status, 13.25 transmission)")
+                        help="test duration (default: 6 steady, 25.25 status, 15.25 transmission)")
     parser.add_argument("--stimulus-hz", type=float, choices=(5.0, 10.0), default=10.0,
                         help="change the non-wheel source rate to isolate input-triggered frames")
     parser.add_argument("--verbose", action="store_true", help="print matching raw receive frames")

@@ -275,6 +275,21 @@ throughout the run.
 | Flex Fuel input absent | Zero frames on both output IDs after the settling window |
 | Valid data returned after each rejection or dropout | Both outputs resumed at the expected values |
 
+### Locked-shift torque ratio hold
+
+```bash
+python3 gateway_can_bench.py --scenario transmission
+```
+
+The current transmission scenario takes 15.25 seconds by default. It finishes
+with a fourth-to-third shift while converter slip stays at 2.5%, indicating
+lockup. The Pi times `0x0F9` from its first third-gear stimulus. The output
+must report third-gear shaft speed with an invalid torque ratio during the
+500 ms hold, then restore the valid third-gear ratio and continue publishing.
+The timing check accepts the first valid ratio at 498–550 ms, allowing for
+millisecond clock resolution, the 12.5 ms CAN publish interval, and scheduling
+latency. It also checks for gaps during the hold.
+
 ### Passing transmission bench run
 
 ```bash
