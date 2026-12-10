@@ -235,6 +235,20 @@ non-wheel stimulus rates.
 The earlier extra unlocked `0x1F5` frames disappeared after stopping
 the old converter. These were isolated bench tests.
 
+### Post-refactor 60-second bench run
+
+Arduino IDE compilation succeeded. With the 19 ms Holley spacing and the
+old Python converter stopped, the Raspberry Pi test passed all 17 output
+checks at 10 Hz non-wheel stimulus, after a 1.25-second warm-up.
+
+| Output | Mean receive rate | Matching frames |
+|---|---:|---:|
+| GM `0x0F9` shaft speed and torque ratio | 80.0 Hz | 4,700 / 4,700 |
+| GM `0x1F5` third gear, converter locked | 40.0 Hz | 2,348 / 2,348 |
+| GM `0x4C9` transmission temperature | 2.0 Hz | 117 / 117 |
+| GM `0x77F` diagnostics | 1.0 Hz | 59 / 59 |
+| All 13 Holley outputs | 50.8 Hz per ID | Every checked frame matched its tolerance |
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with

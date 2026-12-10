@@ -14,9 +14,10 @@ constexpr int Can2Sck = 12;
 constexpr int Can2Mosi = 11;
 constexpr int Can2Miso = 13;
 
+// GM CAN1 frame IDs. Wheel frames carry two four-byte sensor records each.
 constexpr uint32_t GmDrivenWheels = 0x0C1;
 constexpr uint32_t GmNonDrivenWheels = 0x0C5;
-// Silverado RWD calibration: measured wheel-distance counts per road mile.
+// Silverado RWD calibration based on nominal tire circumference and one count per tooth.
 constexpr float FrontWheelCountsPerMile = 34762.31f; // 55 counts/rev, nominal 275/55R20.
 constexpr float RearWheelCountsPerMile = 20225.35f;  // 32 counts/rev, nominal 275/55R20.
 
@@ -30,9 +31,11 @@ constexpr uint32_t GmTransmissionStatus2 = 0x1F5;
 constexpr uint32_t GmTransmissionStatus3 = 0x4C9;
 constexpr uint32_t GmTransmissionDiagnostics = 0x77F;
 
+// Holley broadcasts use the low 11 identifier bits for the sender serial.
 constexpr unsigned long HolleyGear = 0x1E4FD000UL;
 constexpr unsigned long HolleyPark = 0x1E52D000UL;
 constexpr unsigned long HolleyMask = 0x1FFFF800UL;
+// Holley CAN I/O destinations. The last digits select CAN Serial 1 or 2.
 constexpr unsigned long HolleyFuelLevel = 0x1E202001UL;
 constexpr unsigned long HolleyAcKick = 0x1E206001UL;
 constexpr unsigned long HolleyAcPressure = 0x1E20A001UL;
@@ -46,6 +49,7 @@ constexpr unsigned long HolleyRightFrontSpeed = 0x1E206002UL; // CAN Serial 2, I
 constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, Input #3
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
+// Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
 constexpr unsigned long HolleyFuelFlow = 0x1E045000UL;
@@ -145,6 +149,11 @@ bool setupCan2()
 
 // Limit transmit attempts per CAN ID. A newer value replaces a pending one.
 constexpr uint32_t HolleyMinSendIntervalUs = 19000;
+constexpr uint32_t HolleyEstimateIntervalMs = HolleyMinSendIntervalUs / 1000;
+constexpr uint32_t GmShaftStatusIntervalUs = 12500;
+constexpr uint32_t GmGearStatusIntervalMs = 25;
+constexpr uint32_t GmFluidTemperatureIntervalMs = 500;
+constexpr uint32_t GmDiagnosticsIntervalMs = 1000;
 
 struct HolleyOutput
 {
@@ -363,15 +372,24 @@ bool calculateRearWheelSlip(float frontMph, float rearMph, float &slipPercent)
   return true;
 }
 
+// Keep the original schedule phase and skip missed ticks rather than bursting.
+bool periodicTickDue(uint32_t now, uint32_t &lastTick, uint32_t interval)
+{
+  const uint32_t elapsed = now - lastTick;
+  if (elapsed < interval)
+    return false;
+
+  lastTick += (elapsed / interval) * interval;
+  return true;
+}
+
 void publishWheelSpeeds()
 {
   static uint32_t lastTickUs = micros();
   const uint32_t now = micros();
-  const uint32_t elapsedUs = now - lastTickUs;
-  if (elapsedUs < HolleyMinSendIntervalUs)
+  if (!periodicTickDue(now, lastTickUs, HolleyMinSendIntervalUs))
     return;
 
-  lastTickUs += (elapsedUs / HolleyMinSendIntervalUs) * HolleyMinSendIntervalUs;
   WheelSpeedWindow *const wheels[] = {&frontLeftWheel, &frontRightWheel, &rearLeftWheel, &rearRightWheel};
   float mph[4]{};
   bool allValid = true;
@@ -450,6 +468,16 @@ void translateGmFrame(const twai_message_t &frame)
   }
 }
 
+// GM transmission messages are queued without blocking the receive loop.
+// Only a successful queue operation is reported as queued on the dashboard.
+esp_err_t enqueueGmFrame(const twai_message_t &frame)
+{
+  const esp_err_t result = twai_transmit(&frame, 0);
+  if (result != ESP_OK)
+    ++can1TxFailures;
+  return result;
+}
+
 bool isConverterLocked(uint32_t now)
 {
   // Low measured slip takes precedence. Pressure is a fallback when slip
@@ -491,22 +519,17 @@ void sendGmGear(double gear)
   }
   // As in the Python helper, gear codes below -1 leave the payload zeroed.
 
-  const esp_err_t result = twai_transmit(&frame, 0);
-  if (result != ESP_OK)
-    ++can1TxFailures;
+  const esp_err_t result = enqueueGmFrame(frame);
   recordParameter(8, gear, frame.data, frame.data_length_code, result);
 }
 
 void publishTransmissionStatus1(uint32_t now)
 {
-  constexpr uint32_t intervalUs = 12500;
   static uint32_t lastTickUs = micros();
-  const uint32_t elapsedUs = micros() - lastTickUs;
-  if (elapsedUs < intervalUs)
+  if (!periodicTickDue(micros(), lastTickUs, GmShaftStatusIntervalUs))
     return;
-  // Skip missed ticks without sending catch-up frames or accumulating drift.
-  lastTickUs += (elapsedUs / intervalUs) * intervalUs;
 
+  // Estimate actual shaft speed using the installed 8HP70 gearbox ratios.
   constexpr float forwardRatios[] = {4.714f, 3.143f, 2.106f, 1.667f, 1.285f, 1.0f, 0.839f, 0.667f};
   constexpr float reverseRatio = 3.317f;
   constexpr float maximumOutputRpm = 16383.75f;
@@ -546,6 +569,7 @@ void publishTransmissionStatus1(uint32_t now)
   }
   else if (!parkOrNeutral)
     frame.data[0] = 0x80; // Bit 7 marks the torque ratio invalid.
+  // Byte 2 carries shaft-speed validity and sensor presence. Bytes 3–4 hold quarter RPM counts.
   frame.data[2] = speedValid ? 0x40 : 0x80;
   if (speedValid)
   {
@@ -554,15 +578,13 @@ void publishTransmissionStatus1(uint32_t now)
     frame.data[4] = static_cast<byte>(counts);
   }
 
-  if (twai_transmit(&frame, 0) != ESP_OK)
-    ++can1TxFailures;
+  enqueueGmFrame(frame);
 }
 
 void publishTransmissionStatus2(uint32_t now)
 {
-  constexpr uint32_t intervalMs = 25;
   static uint32_t lastPublish = 0;
-  if (!holleyGearSample.fresh(now) || now - lastPublish < intervalMs)
+  if (!holleyGearSample.fresh(now) || now - lastPublish < GmGearStatusIntervalMs)
     return;
 
   lastPublish = now;
@@ -572,7 +594,7 @@ void publishTransmissionStatus2(uint32_t now)
 void publishTransmissionTemperature(uint32_t now)
 {
   static uint32_t lastPublish = 0;
-  if (!transmissionTemperatureSeen || now - lastPublish < 500)
+  if (!transmissionTemperatureSeen || now - lastPublish < GmFluidTemperatureIntervalMs)
     return;
 
   lastPublish = now;
@@ -584,29 +606,28 @@ void publishTransmissionTemperature(uint32_t now)
   if (valid)
     frame.data[1] = static_cast<byte>(std::lround(transmissionTemperature.value + 40.0f));
 
-  if (twai_transmit(&frame, 0) != ESP_OK)
-    ++can1TxFailures;
+  enqueueGmFrame(frame);
 }
 
 void publishTransmissionDiagnostics(uint32_t now)
 {
-  constexpr uint32_t intervalMs = 1000;
   static uint32_t lastPublish = 0;
-  if (now - lastPublish < intervalMs)
+  if (now - lastPublish < GmDiagnosticsIntervalMs)
     return;
 
   lastPublish = now;
   twai_message_t frame{};
   frame.identifier = GmTransmissionDiagnostics;
   frame.data_length_code = 7;
-  frame.data[1] = 0x18; // TCM diagnostic address from the stock capture.
+  // Set only the stock TCM source address. Zero fields report no DTC or trigger.
+  frame.data[1] = 0x18;
 
-  if (twai_transmit(&frame, 0) != ESP_OK)
-    ++can1TxFailures;
+  enqueueGmFrame(frame);
 }
 
 bool isHolleyStatusValid(byte status)
 {
+  // Accepted monitor states can change between frames. Reject 1–20 and 32.
   return (status == 0 || status > 20) && status != 32;
 }
 
@@ -682,7 +703,7 @@ void publishPowerEstimate(uint32_t now)
     setPowerPublicationState(state);
     return;
   }
-  if (now - lastPublish < HolleyMinSendIntervalUs / 1000)
+  if (now - lastPublish < HolleyEstimateIntervalMs)
     return;
 
   constexpr float gasolineSg = 0.750f;
@@ -693,13 +714,16 @@ void publishPowerEstimate(uint32_t now)
   // 80 F inlet, 78% compression efficiency. MAT is measured after the rotors.
   constexpr float blowerCoefficient = 3.91631f;
 
+  // Flex Fuel reports a volume fraction. Stoichiometric AFR is mass-weighted.
   const float ethanolVolume = ethanolPercent.value / 100.0f;
   const float blendSg = gasolineSg * (1.0f - ethanolVolume) + ethanolSg * ethanolVolume;
   const float ethanolMass = ethanolSg * ethanolVolume / blendSg;
   const float blendStoich = gasolineStoich * (1.0f - ethanolMass) + ethanolStoich * ethanolMass;
+  // Holley AFR is on the gasoline scale and fuel flow is gasoline-referenced.
   const float lambda = averageAfr.value / gasolineStoich;
   const float correctedFuelFlow = fuelFlow.value * blendSg / gasolineSg;
   const float airflow = correctedFuelFlow * lambda * blendStoich / 60.0f;
+  // Subtract estimated Whipple drive power before converting crank HP to torque.
   const float pressureRatio = std::fmax(1.0f, manifoldPressure.value / barometricPressure.value);
   const float blowerHp = airflow * blowerCoefficient * (std::pow(pressureRatio, 0.286f) - 1.0f);
   const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp);
@@ -730,6 +754,7 @@ bool pollHolley()
   if ((rawId & (McpExtended | McpRemote)) != McpExtended)
     return true;
 
+  // Strip the sender serial before decoding the big-endian IEEE-754 value.
   const unsigned long id = rawId & HolleyMask;
   const uint32_t bits = length >= 4 ?
       (uint32_t(data[0]) << 24) | (uint32_t(data[1]) << 16) |

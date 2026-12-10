@@ -16,6 +16,7 @@ struct ParameterReading
   byte data[8]{};
 };
 
+// These indices also match the order of labels in the embedded page.
 enum DashboardPowerReading
 {
   DashboardChargeTemperature = 9,
@@ -53,6 +54,7 @@ enum class PowerPublicationState : byte
   Waiting, Rpm, Afr, FuelFlow, Map, Baro, Ethanol, ZeroInput, InvalidEstimate, Sending
 };
 
+// The CAN loop writes readings. The HTTP task serves a snapshot under dashboardLock.
 struct DashboardState
 {
   ParameterReading readings[DashboardReadingCount];
@@ -130,6 +132,7 @@ CAN2 pending means the library stopped waiting while the frame was still pending
 CAN1 queued means TWAI accepted the frame into its transmit queue.</p>
 <h2>CAN status</h2><p id="stats">Waiting for status...</p>
 <script>
+// Keep row order aligned with the firmware's dashboard indices.
 const labels=[
  ['Fuel level','%','0x4D1 → 0x1E202001'],
  ['Reduced power','','0x4D1 → 0x1E20E001'],
