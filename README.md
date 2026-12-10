@@ -274,6 +274,25 @@ checking both outputs. The other 15 outputs are checked throughout the run.
 Both scenarios return a nonzero exit status if any check fails or if the Pi
 drops a send due to a full transmit queue.
 
+### Passing rear-slip and wheel-fault bench runs
+
+Both focused tests passed on the Raspberry Pi with the firmware that keeps
+rear slip publishing during low speed and wheel-data loss.
+
+```bash
+python3 gateway_can_bench.py --scenario rear-slip
+python3 gateway_can_bench.py --scenario wheel-faults
+```
+
+- **Rear slip** continued publishing 0% at standstill and below the 5 MPH
+  front reference threshold. It also reported 0% with equal axle speeds or
+  slower rear wheels, and positive slip when the rear wheels ran faster
+  above the threshold.
+- **Wheel faults** covered an invalid rear-left sensor, a counter reset,
+  10-bit counter rollover, and a rear axle frame dropout. During wheel-data
+  loss and while the rolling window rebuilt, the rear-slip output kept
+  publishing 0%. Calculated slip resumed after valid wheel data returned.
+
 ### Passing Raspberry Pi regression runs
 
 With the 19 ms Holley spacing, both 30-second steady runs passed all 17
