@@ -150,19 +150,22 @@ struct HolleyOutput
 {
   unsigned long id;
   unsigned dashboardIndex;
+  // Zero means send once per queued update instead of repeating a fresh value.
+  uint32_t repeatTimeoutUs;
   float value;
+  uint32_t updatedUs;
   uint32_t lastAttemptUs;
   bool attempted;
   bool pending;
 };
 
 HolleyOutput holleyOutputs[] = {
-  {HolleyFuelLevel, 0},
-  {HolleyReducedPower, 1},
-  {HolleyAcKick, 2},
-  {HolleyAcPressure, 3},
-  {HolleyOutsideAir, 4},
-  {HolleySteeringWheelAngle, 5},
+  {HolleyFuelLevel, 0, 1500000},
+  {HolleyReducedPower, 1, 1500000},
+  {HolleyAcKick, 2, 500000},
+  {HolleyAcPressure, 3, 750000},
+  {HolleyOutsideAir, 4, 750000},
+  {HolleySteeringWheelAngle, 5, 500000},
   {HolleyEstimatedTorque, 11},
   {HolleyEstimatedPower, 12},
   {HolleyLeftFrontSpeed, DashboardLeftFrontSpeed},
@@ -179,6 +182,8 @@ void queueHolleyFloat(unsigned long id, float value)
     if (output.id == id)
     {
       output.value = value;
+      if (output.repeatTimeoutUs)
+        output.updatedUs = micros();
       output.pending = true;
       return;
     }
@@ -196,12 +201,18 @@ bool serviceHolleyOutput()
     HolleyOutput &output = holleyOutputs[next];
     next = (next + 1) % outputCount;
     const uint32_t now = micros();
-    if (!output.pending ||
-        (output.attempted && now - output.lastAttemptUs < HolleyMinSendIntervalUs))
+    if (!output.pending)
+      continue;
+    if (output.repeatTimeoutUs && now - output.updatedUs > output.repeatTimeoutUs)
+    {
+      output.pending = false;
+      continue;
+    }
+    if (output.attempted && now - output.lastAttemptUs < HolleyMinSendIntervalUs)
       continue;
 
     const float value = output.value;
-    output.pending = false;
+    output.pending = output.repeatTimeoutUs != 0;
     output.attempted = true;
     output.lastAttemptUs = now;
     static_assert(sizeof(float) == sizeof(uint32_t), "Holley needs 32-bit float");

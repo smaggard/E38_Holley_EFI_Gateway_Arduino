@@ -82,6 +82,15 @@ Counterclockwise is positive. The gateway forwards each valid frame it
 receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
 frames stop, the dashboard ages the previous reading.
 
+The six GM-derived Holley outputs (fuel level, reduced power, A/C command,
+A/C pressure, outside air, and steering angle) each target 50 Hz. The
+gateway repeats the latest valid value at 20 ms intervals until it goes stale.
+Measure spacing between frames with the same CAN ID to check each channel.
+The GM-side transmit intervals are unchanged.
+
+One hardware run after this change recorded one CAN2 transmit timeout over
+300 seconds.
+
 ## Individual wheel speeds
 
 For the rear-wheel-drive Silverado, the gateway reads front wheel pulse
