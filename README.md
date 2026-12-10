@@ -201,8 +201,20 @@ disconnected during this test.
 python3 gateway_can_bench.py --seconds 6
 ```
 
-The tester checks 17 gateway outputs and reports received values, pass/fail,
-and median receive intervals. Use `--verbose` to print matching raw frames
+The tester checks the payload and receive rate of each of the 17 gateway
+outputs after a 1.25-second warm-up. Per-ID rate limits detect over- and
+under-transmission, including when extra frames have identical payloads.
+
+| Output | Accepted receive rate |
+|---|---:|
+| GM `0x0F9` | 77–83 Hz |
+| GM `0x1F5` | 38–42 Hz |
+| GM `0x4C9` | 1.8–2.2 Hz |
+| GM `0x77F` | 0.9–1.1 Hz |
+| Each Holley output | 47–54 Hz |
+
+The tester allows a one-frame margin when comparing the count to these limits. It also reports median and mean receive
+timing. Use `--verbose` to print matching raw frames
 or `--gm` and `--holley` to override the default interface names.
 
 If the tester reports unexpected frames, compare two source rates:
@@ -217,6 +229,21 @@ remains at 100 Hz per GM wheel message. If the unexpected output rate tracks
 the stimulus rate, that points to an input-triggered transmit path. The
 report shows the mean receive rate, the first mismatch time, and the most
 common unexpected payloads.
+
+### Holley status and recovery
+
+```bash
+python3 gateway_can_bench.py --scenario status
+```
+
+This 25.25-second run varies the status byte of Holley Flex Fuel Input #2
+at E80. It checks that torque and horsepower publish with accepted statuses
+0, 21, 23, and 33, stop with rejected statuses 1, 20, and 32 or when the
+input disappears, and resume after valid data returns. Each phase allows
+800 ms for the gateway's 500 ms source timeout and bus scheduling before
+checking both outputs. The other 15 outputs are checked throughout the run.
+Both scenarios return a nonzero exit status if any check fails or if the Pi
+drops a send due to a full transmit queue.
 
 ### Passing Raspberry Pi bench runs
 
