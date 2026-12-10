@@ -41,6 +41,36 @@ board and can be used without an Internet connection.
 This update is based on the previously delivered sketch. If you made additional
 local edits, merge those into this version before uploading.
 
+### Browser firmware updates
+
+Flash the OTA-enabled sketch once over USB-C with the **AutosportLabs ESP-CAN-X2**
+board selected and an OTA-capable partition scheme, such as the default
+8 MB scheme. Set `DashboardPassword` in `Dashboard.h` before flashing.
+
+1. In Arduino IDE, select **Sketch → Export Compiled Binary**. Open the
+   sketch folder and look in its build output for
+   `E38_Holley_EFI_Gateway.ino.bin`. This application image is the file for
+   the browser upload. Arduino's merged, bootloader, and partition binary
+   files are for USB flashing.
+2. Join the ESP-CAN-X2 dashboard Wi-Fi. Open **Firmware update** on
+   `http://192.168.4.1` and sign in as `admin` using `DashboardPassword`.
+3. Choose the application binary and compare the running and selected
+   versions and build times. Select **Upload and restart** while parked or
+   on the bench. Keep power connected.
+4. After restart, reconnect to the dashboard Wi-Fi and reload the update
+   page to verify the running version and build time.
+
+Set `GATEWAY_FIRMWARE_VERSION` in `FirmwareVersion.h` before exporting a
+release binary. Versioned binaries embed the release version and compile
+time. Older binaries can appear as **Unversioned** in the file preview.
+
+#### Passing hardware OTA test
+
+The ESP-CAN-X2 was first flashed over USB-C with firmware **1.0.0**. A
+compiled **1.0.1** application binary was then uploaded through the
+password-protected firmware update page. After the gateway restarted, the
+page reported **1.0.1** as the running version.
+
 | Raspberry Pi | ESP-CAN-X2 | Bus | Bitrate | Pins |
 |---|---|---|---|---|
 | `can0` | CAN1 (TWAI) | GM HS-CAN | 500 kbps | RX GPIO6, TX GPIO7 |

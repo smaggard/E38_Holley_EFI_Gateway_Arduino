@@ -1,6 +1,7 @@
 #pragma once
 #include <WiFi.h>
 #include <WebServer.h>
+#include "DashboardOta.h"
 
 // Connect directly from a phone or laptop. Change these before uploading.
 constexpr char DashboardSsid[] = "E38-Holley-Gateway";
@@ -106,6 +107,7 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 .stale{color:#ffc47a}#connection{font-weight:600}#stats{font-family:monospace}
 </style>
 <h1>E38 / Holley CAN gateway</h1>
+<p><a href="/update" style="color:#91c4ff">Firmware update</a></p>
 <p id="connection">Connecting...</p>
 <h2>GM CAN1 to Holley CAN2</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
@@ -278,10 +280,16 @@ void dashboardTask(void *)
     dashboardServer.send_P(200, "text/html", DashboardPage);
   });
   dashboardServer.on("/api/status", HTTP_GET, serveDashboardStatus);
+  DashboardOta::begin(dashboardServer, DashboardPassword);
   dashboardServer.begin();
   for (;;)
   {
     dashboardServer.handleClient();
+    if (DashboardOta::rebootRequested)
+    {
+      vTaskDelay(pdMS_TO_TICKS(350));
+      ESP.restart();
+    }
     vTaskDelay(pdMS_TO_TICKS(5) + 1);
   }
 }
