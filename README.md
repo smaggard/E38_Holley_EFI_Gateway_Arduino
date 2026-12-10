@@ -329,9 +329,21 @@ python3 gateway_can_bench.py --scenario wheel-faults
   slower rear wheels, and positive slip when the rear wheels ran faster
   above the threshold.
 - **Wheel faults** covered an invalid rear-left sensor, a counter reset,
-  10-bit counter rollover, and a rear axle frame dropout. During wheel-data
-  loss and while the rolling window rebuilt, the rear-slip output kept
+  10-bit counter rollover, and a rear axle frame dropout. During that
+  single-axle loss and while the rolling window rebuilt, rear slip kept
   publishing 0%. Calculated slip resumed after valid wheel data returned.
+
+### Passing v1.0.3 rear-slip timeout bench run
+
+The [v1.0.3 OTA update](https://github.com/smaggard/E38_Holley_EFI_Gateway_Arduino/releases/tag/v1.0.3)
+succeeded, and the updated `wheel-faults` scenario passed on the Raspberry Pi.
+
+With both GM wheel-speed frames absent and other GM traffic still active,
+Holley rear slip (CAN Serial 2, Input #5) reported 0% once the wheel
+readings went stale, then stopped publishing at the 500 ms timeout.
+When the axle frames returned, rear slip resumed at 0% while the rolling
+windows rebuilt, then returned to calculated slip. The single-axle
+dropout case also passed with rear slip continuing at 0%.
 
 ### Passing Raspberry Pi regression runs
 
