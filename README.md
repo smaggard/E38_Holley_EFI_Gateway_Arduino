@@ -402,6 +402,22 @@ Sign in as `bench` with the password printed in the Pi terminal. Set
 `BENCH_WEB_PASSWORD` before launch to use a fixed password. Browser access
 uses HTTP. Use `--port` to change the default port.
 
+### Passing full regression suite through Flask
+
+All eight runs passed on the Raspberry Pi when launched with **Full
+regression suite** in the Flask app.
+
+| Scenario | Non-wheel stimulus | Result |
+|---|---:|---|
+| `steady` | 10 Hz | PASS |
+| `steady` | 5 Hz | PASS |
+| `status` | 10 Hz | PASS |
+| `transmission` | 10 Hz | PASS |
+| `converter` | 10 Hz | PASS |
+| `wheel-faults` | 10 Hz | PASS |
+| `rear-slip` | 10 Hz | PASS |
+| `gm-recovery` | 10 Hz | PASS |
+
 ## Bench check
 
 With an ACK-capable CAN interface on each bus, send standard `0x3D1` with
