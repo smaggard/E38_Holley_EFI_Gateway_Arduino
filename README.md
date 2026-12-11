@@ -311,7 +311,8 @@ common unexpected payloads.
 python3 gateway_can_bench.py --scenario estimator-load
 ```
 
-The test compares the exact Holley output values for four operating points.
+In Flask, select **Horsepower and torque calculations**.
+The test compares the Holley output values for four operating points.
 The cruise and atmospheric phases use the same RPM, AFR, fuel flow,
 barometric pressure, and ethanol content to isolate the MAP correction.
 The final phase reduces fuel flow enough for pumping loss to exceed gross

@@ -27,6 +27,7 @@ SCENARIO_LABELS = {
     "all": "Full regression suite",
     "steady": "Steady traffic",
     "status": "Holley status and recovery",
+    "estimator-load": "Horsepower and torque calculations",
     "transmission": "Transmission and locked-shift hold",
     "converter": "Converter slip and pressure",
     "wheel-faults": "Wheel sensor faults",
