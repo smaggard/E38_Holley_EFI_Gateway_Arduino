@@ -129,7 +129,7 @@ ESTIMATOR_LOAD_PHASES = (
     ("Boosted estimate", None, None, 921.30, 1208.11),
     ("Cruise with manifold vacuum", 36.4, 11.14, 32.18, 10.23),
     ("Cruise inputs at atmospheric MAP", 98.5, 11.14, 59.30, 18.86),
-    ("Pumping loss exceeds gross power", 36.4, 1.0, 0, 0),
+    ("Pumping loss exceeds gross power", 36.4, 1.0, -21.79, 0),
 )
 SCENARIO_PHASE_COUNTS = {
     "status": len(STATUS_PHASES),
@@ -632,7 +632,7 @@ def estimator_load_phases(checks):
         if map_kpa is not None:
             inputs = {**cruise, holley_key(MAP_ID): holley_value(map_kpa),
                       holley_key(FUEL_FLOW_ID): holley_value(fuel_flow)}
-        expected = {torque: (lbft, 0.10 if lbft > 0 else 0),
+        expected = {torque: (lbft, 0.10),
                     power: (hp, 0.05 if hp > 0 else 0)}
         phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
     return phases

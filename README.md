@@ -188,8 +188,10 @@ drive power using MAP divided by barometric pressure (pressure ratio floored
 at 1). Below barometric pressure, it also estimates pumping loss from
 `max(Baro − MAP, 0)` and the 454 in³ swept volume. Each kPa of vacuum costs
 about 0.437 lb-ft in this four-stroke model. The gateway converts that loss
-to horsepower at the current RPM and clamps the corrected crank estimate to
-zero. Pumping loss is zero at or above barometric pressure, preserving the
+to horsepower at the current RPM. When modeled losses exceed gross power,
+the torque output reports the signed estimate and the horsepower output
+reports 0 hp. Set the Holley torque input range to include negative values.
+Pumping loss is zero at or above barometric pressure, preserving the
 boosted calibration. Actual losses vary with exhaust pressure, cam timing,
 and operating conditions.
 
@@ -261,7 +263,7 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 |---|---|
 | `steady` | Output values and per-ID timing, including duplicate sends |
 | `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
-| `estimator-load` | Existing boosted outputs, the MAP correction at cruise, no correction at atmospheric MAP, and the zero-power clamp |
+| `estimator-load` | Existing boosted outputs, the MAP correction at cruise, no correction at atmospheric MAP, and negative torque with 0 hp when pumping losses exceed gross power |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
 | `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
@@ -316,14 +318,14 @@ The test compares the Holley output values for four operating points.
 The cruise and atmospheric phases use the same RPM, AFR, fuel flow,
 barometric pressure, and ethanol content to isolate the MAP correction.
 The final phase reduces fuel flow enough for pumping loss to exceed gross
-power, which must produce 0 hp and 0 lb-ft.
+power, which must produce a negative torque estimate and 0 hp.
 
 | Test phase | Expected torque | Expected horsepower |
 |---|---:|---:|
 | Original boosted vector | 921.30 lb-ft | 1,208.11 hp |
 | Cruise, 36.4 kPa MAP | 32.18 lb-ft | 10.23 hp |
 | Same cruise inputs, 98.5 kPa MAP and baro | 59.30 lb-ft | 18.86 hp |
-| Vacuum with gross power below pumping loss | 0 lb-ft | 0 hp |
+| Vacuum with gross power below pumping loss | −21.79 lb-ft | 0 hp |
 
 ### Holley status and recovery
 

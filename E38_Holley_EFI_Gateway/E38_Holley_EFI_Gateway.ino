@@ -744,10 +744,10 @@ void publishPowerEstimate(uint32_t now)
   constexpr float pumpingLbFtPerKpa = 1000.0f * engineDisplacementM3 * lbFtPerNewtonMeter / 12.5663706f;
   const float manifoldVacuumKpa = std::fmax(0.0f, barometricPressure.value - manifoldPressure.value);
   const float pumpingHp = (manifoldVacuumKpa * pumpingLbFtPerKpa) * engineRpm.value / 5252.0f;
-  const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp - pumpingHp);
-  const float engineTorque = engineHp * 5252.0f / engineRpm.value;
+  const float netEngineHp = airflow * hpPerLbMin - blowerHp - pumpingHp;
+  const float engineTorque = netEngineHp * 5252.0f / engineRpm.value;
 
-  if (!std::isfinite(airflow) || !std::isfinite(engineHp) || !std::isfinite(engineTorque))
+  if (!std::isfinite(airflow) || !std::isfinite(netEngineHp) || !std::isfinite(engineTorque))
   {
     setPowerPublicationState(PowerPublicationState::InvalidEstimate);
     return;
@@ -756,7 +756,7 @@ void publishPowerEstimate(uint32_t now)
   lastPublish = now;
   recordParameter(DashboardAirflow, airflow, nullptr, 0, 0);
   queueHolleyFloat(HolleyEstimatedTorque, engineTorque);
-  queueHolleyFloat(HolleyEstimatedPower, engineHp);
+  queueHolleyFloat(HolleyEstimatedPower, std::fmax(0.0f, netEngineHp));
   setPowerPublicationState(PowerPublicationState::Sending);
 }
 
