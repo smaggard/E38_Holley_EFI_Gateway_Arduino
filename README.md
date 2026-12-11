@@ -9,6 +9,17 @@ controller initialization and transmit failure counts.
 
 ## Wi-Fi dashboard
 
+CAN2 uses tighter MCP2515 receive filters and drains up to four received
+frames before trying to send. The filters retain all 13 required message
+groups and reduce unrelated matches in the Holley HP/Dominator V6 DBC from
+75 to 34. The Holley 19 ms minimum transmit interval and GM intervals are
+unchanged.
+
+The dashboard reports receive overflow events for each CAN2 buffer and
+stale events for each engine input since boot. Multiple drops between
+polls can set one overflow flag. A stale event counts once when a required,
+previously valid sample ages past 500 ms.
+
 On a device with no saved password, connect to **E38-Holley-Gateway** with
 the factory password `E38_H0ll3Y` and open **http://192.168.4.1/**. Keep
 the Wi-Fi connection if your device reports that the network has no Internet
@@ -103,7 +114,6 @@ big-endian IEEE 754 float. Byte offsets are zero-based.
 | `0x3F9` | A/C high-side pressure (psi) | `0x1E20A001` | Byte 7 × 14 ÷ 6.895 |
 | `0x3F1` | Outside air (°F) | `0x1E212001` | (Byte 7 × 0.5 − 40) × 1.8 + 32 |
 | `0x1E5` | Steering wheel angle (degrees) | `0x1E216001` | Signed big-endian bytes 1–2 ÷ 16, when byte 0 bit 7 is clear |
-| `0x1C3` | Generator current (A) | `0x1E216002` | Byte 5 bits 6–0, 1 A per count, when byte 5 bit 7 is clear |
 
 ### Holley CAN I/O steering input
 
@@ -158,14 +168,6 @@ frame for 500 ms, the gateway stops publishing rear slip. When either axle
 starts reporting again, 0% resumes until all four readings are valid and the
 front average reaches 5 MPH.
 
-### Generator current logging
-
-Configure **CAN Serial 2, Input #6** as a numeric input in **A**, with a
-range of 0–127 A. The gateway publishes valid readings, including zero,
-at approximately 50 Hz. It suppresses updates when GM marks the signal
-invalid or the source has been absent for 500 ms. The 7-bit GM field cannot
-represent the Mechman's full rated output. It is used for logging only.
-
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,
@@ -181,8 +183,12 @@ by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
 | Crank horsepower (hp) | CAN Serial 1, Input #8 | `0x1E21E001` |
 
 Select the two free channels in the Holley I/O ICF. The gateway sends
-big-endian floats at approximately 50 Hz while all six source signals are valid and
-at most 500 ms old, and stops sending during zero fuel flow or stopped engine.
+big-endian floats at approximately 50 Hz while the required source signals
+are valid and at most 500 ms old. The Wi-Fi dashboard requests updates about
+five times per second. During a fresh zero fuel-flow report, the combustion
+and airflow estimates go to zero and the gateway continues to publish modeled
+losses as signed torque. AFR and Flex Fuel are optional during fuel cut.
+Missing fuel flow or zero engine RPM stops publication.
 Incoming Holley status bytes 1–20 and 32 are rejected. Other status codes
 are accepted, with the normal frame length, range, and freshness checks.
 Each Holley output CAN ID has a minimum 19 ms interval between transmit
@@ -220,6 +226,10 @@ and scales pressure with the absolute steering-angle rate up to the rated
 value at 180 degrees/s. The result is an estimate of the incremental load
 while the wheel is moving. The gateway requires fresh valid steering data
 and applies the same 10 kPa taper below baro as the A/C correction.
+
+The model uses a nominal 1.5 hp alternator load at 750 RPM and above, with
+linear scaling below 750 RPM. It applies the same 10 kPa taper below baro,
+so the alternator term is zero at atmospheric MAP and in boost.
 
 A bench vector with 6,887 rpm, gasoline-scale AFR 12.20, fuel flow
 845.8 lb/hr, E80, MAP 183.3336 kPa, and barometric pressure 101.3529 kPa
@@ -299,9 +309,8 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
 
 The `log-replay`, `estimator-load`, and `steering-load` scenarios use the
-behavior and calibration from the `1.0.6-can2-test` OTA build, including
-the nominal alternator correction and signed torque during fuel cut.
-Flash that test build on the gateway before running these checks.
+v1.0.6 estimator behavior, including the nominal alternator correction and
+signed torque during fuel cut. Use v1.0.6 or the matching test firmware.
 
 Run the 112629 replay on its own:
 
@@ -317,6 +326,29 @@ the gateway's CAN output at approximately 50 Hz. The fixture contains the
 needed samples, so the Pi does not need the original CSV. The test checks for
 changing outputs while fueled and changing negative torque with continuously
 published zero horsepower during fuel cut. A gap over 100 ms fails the test.
+
+### v1.0.6 Raspberry Pi validation
+
+The Raspberry Pi Flask app passed all 11 runs of the full suite on the
+`1.0.6-can2-test` firmware. The release promotes that firmware to v1.0.6.
+
+| Bench run | Result |
+|---|---|
+| Steady at 10 Hz | PASS |
+| Steady at 5 Hz | PASS |
+| Holley status and recovery | PASS |
+| Horsepower and torque calculations | PASS |
+| 112629 fuel cut and flat spot | PASS |
+| Power steering load | PASS |
+| Transmission and locked-shift hold | PASS |
+| Converter slip and pressure | PASS |
+| Wheel sensor faults | PASS |
+| Rear-slip boundaries | PASS |
+| GM outside-air recovery | PASS |
+
+The 112629 replay verified continuous CAN publication through both logged
+sections, changing torque and horsepower while fueled, and changing
+negative torque with repeated 0 hp frames during fuel cut.
 
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
 tests change only the left rear sensor record. The dropout tests first stop

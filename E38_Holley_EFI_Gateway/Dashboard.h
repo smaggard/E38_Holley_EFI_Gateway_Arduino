@@ -39,7 +39,6 @@ enum DashboardPowerReading
   DashboardLeftRearSpeed,
   DashboardRightRearSpeed,
   DashboardRearWheelSlip,
-  DashboardGeneratorCurrent,
   DashboardReadingCount
 };
 
@@ -55,6 +54,7 @@ enum class PowerPublicationState : byte
 {
   Waiting, Rpm, Afr, FuelFlow, Map, Baro, Ethanol, ZeroInput, InvalidEstimate, Sending
 };
+constexpr unsigned PowerInputCount = static_cast<unsigned>(PowerPublicationState::ZeroInput) - 1;
 
 // The CAN loop writes readings. The HTTP task serves a snapshot under dashboardLock.
 struct DashboardState
@@ -62,10 +62,13 @@ struct DashboardState
   ParameterReading readings[DashboardReadingCount];
   bool ready = false;
   PowerPublicationState powerPublication = PowerPublicationState::Waiting;
+  uint32_t powerStaleEvents[PowerInputCount] = {};
   uint32_t can2Ok = 0;
   uint32_t can2Pending = 0;
   uint32_t can2NoBuffer = 0;
   uint32_t can2Other = 0;
+  uint32_t can2Rx0Overflows = 0;
+  uint32_t can2Rx1Overflows = 0;
   uint32_t can1Failures = 0;
   uint32_t can1Missed = 0;
   byte tec = 0;
@@ -120,6 +123,7 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <tbody id="holley"></tbody></table></div>
 <h2>Holley engine estimates</h2>
 <p id="powerPublication">Waiting for publisher status…</p>
+<p id="powerStaleEvents"></p>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="estimates"></tbody></table></div>
@@ -127,13 +131,16 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
 <tbody id="estimateInputs"></tbody></table></div>
-<p>The six engine estimate inputs must be valid and no more than 500 ms old.
+<p>Stale events count once each time a valid required sample ages past 500 ms.
+AFR and fuel blend are optional during fuel cut.
 Converter slip and apply pressure are used for GM transmission status.</p>
 <p>Age measures the latest received input or transmit attempt. Amber marks values older than
 3 seconds. This dashboard timeout is independent of the Holley NODATA timeout.
 CAN2 pending means the library stopped waiting while the frame was still pending.
 CAN1 queued means TWAI accepted the frame into its transmit queue.</p>
 <h2>CAN status</h2><p id="stats">Waiting for status...</p>
+<p>CAN2 receive overflow counts report observed buffer flags since boot.
+Multiple dropped frames can set the same flag between polls.</p>
 <script>
 // Keep row order aligned with the firmware's dashboard indices.
 const labels=[
@@ -164,8 +171,7 @@ const labels=[
  ['Right front wheel','mph','0x0C5 → 0x1E206002'],
  ['Left rear wheel','mph','0x0C1 → 0x1E20A002'],
  ['Right rear wheel','mph','0x0C1 → 0x1E20E002'],
- ['Rear wheel slip','%','0x1E212002'],
- ['Generator current','A','0x1C3 → 0x1E216002']];
+ ['Rear wheel slip','%','0x1E212002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -202,18 +208,22 @@ async function refresh(){
   document.getElementById('holley').innerHTML=s.readings.slice(6,9).map((r,i)=>row(r,i+6)).join('');
   const publicationStates=['Waiting for publisher','Blocked by RPM','Blocked by average AFR',
    'Blocked by fuel flow','Blocked by MAP','Blocked by barometric pressure','Blocked by ethanol %',
-   'Blocked by zero RPM, fuel flow, MAP, or barometric pressure',
+   'Blocked by zero RPM, MAP, or barometric pressure',
    'Blocked by a non-finite estimate','Publishing every 19 ms when ready'];
   document.getElementById('powerPublication').textContent=publicationStates[s.powerPublication]||'Publisher status unavailable';
+  const powerInputNames=['RPM','AFR','fuel flow','MAP','barometric pressure','ethanol'];
+  document.getElementById('powerStaleEvents').textContent='Stale input events since boot · '+
+   powerInputNames.map((name,i)=>name+' '+s.powerStaleEvents[i]).join(' · ');
   document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
   document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
-   s.errors.toString(16).padStart(2,'0')+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
+   s.errors.toString(16).padStart(2,'0')+' · RX0 overflow '+s.can2Rx0Overflows+
+   ' · RX1 overflow '+s.can2Rx1Overflows+' | CAN1 queue failures '+s.can1Failures+' · RX missed '+s.missed;
  }catch(e){
   document.getElementById('connection').textContent='Disconnected · displayed values are frozen';
   document.querySelectorAll('tbody td:nth-child(5)').forEach(e=>{e.className='stale';e.textContent='Offline'});
- }finally{setTimeout(refresh,500)}
+ }finally{setTimeout(refresh,200)}
 }
 refresh();
 </script></html>
@@ -231,10 +241,19 @@ void serveDashboardStatus()
   json = "{\"ready\":";
   json += snapshot.ready ? "true" : "false";
   json += ",\"powerPublication\":" + String(static_cast<unsigned>(snapshot.powerPublication));
+  json += ",\"powerStaleEvents\":[";
+  for (unsigned i = 0; i < PowerInputCount; ++i)
+  {
+    if (i) json += ',';
+    json += String(snapshot.powerStaleEvents[i]);
+  }
+  json += ']';
   json += ",\"ok\":" + String(snapshot.can2Ok);
   json += ",\"pending\":" + String(snapshot.can2Pending);
   json += ",\"noBuffer\":" + String(snapshot.can2NoBuffer);
   json += ",\"other\":" + String(snapshot.can2Other);
+  json += ",\"can2Rx0Overflows\":" + String(snapshot.can2Rx0Overflows);
+  json += ",\"can2Rx1Overflows\":" + String(snapshot.can2Rx1Overflows);
   json += ",\"tec\":" + String(snapshot.tec);
   json += ",\"errors\":" + String(snapshot.errors);
   json += ",\"can1Failures\":" + String(snapshot.can1Failures);

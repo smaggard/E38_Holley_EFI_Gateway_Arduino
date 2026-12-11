@@ -21,7 +21,6 @@ constexpr uint32_t GmNonDrivenWheels = 0x0C5;
 constexpr float FrontWheelCountsPerMile = 34762.31f; // 55 counts/rev, nominal 275/55R20.
 constexpr float RearWheelCountsPerMile = 20225.35f;  // 32 counts/rev, nominal 275/55R20.
 
-constexpr uint32_t GmEngineTorqueStatus2 = 0x1C3;
 constexpr uint32_t GmEngineStatus5 = 0x4D1;
 constexpr uint32_t GmEngineStatus2 = 0x3D1;
 constexpr uint32_t GmEngineStatus3 = 0x3F9;
@@ -50,7 +49,6 @@ constexpr unsigned long HolleyRightFrontSpeed = 0x1E206002UL; // CAN Serial 2, I
 constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, Input #3
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
-constexpr unsigned long HolleyGeneratorCurrent = 0x1E216002UL; // CAN Serial 2, Input #6, A
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
@@ -63,8 +61,9 @@ constexpr unsigned long HolleyConverterSlip = 0x1E515000UL; // ECU Input #28, %
 constexpr unsigned long HolleyInputShaftSpeed = 0x1E51D000UL; // ECU Input #30, rpm
 constexpr unsigned long HolleyConverterPressure = 0x1E521000UL; // ECU Input #31, %
 constexpr unsigned long HolleyTransmissionTemperature = 0x1E4F9000UL; // ECU Input #21, °C
-constexpr unsigned long HolleyRxBank0Mask = 0x1FE2B800UL;
-constexpr unsigned long HolleyRxBank1Mask = 0x1FAF7800UL;
+constexpr unsigned long HolleyRxBank0Mask = 0x1FF1B800UL;
+constexpr unsigned long HolleyRxBank1Mask = 0x1FFF3800UL;
+constexpr unsigned HolleyReceiveBatchSize = 4;
 constexpr unsigned long McpExtended = 0x80000000UL;
 constexpr unsigned long McpRemote = 0x40000000UL;
 
@@ -81,6 +80,7 @@ struct CanSample
   float value = 0;
   uint32_t receivedAt = 0;
   bool valid = false;
+  bool staleReported = false;
 
   bool fresh(uint32_t now, uint32_t maxAgeMs = 500) const
   {
@@ -124,6 +124,38 @@ constexpr HolleyTelemetryChannel holleyTelemetry[] = {
    PowerPublicationState::Waiting, 0, 20000}
 };
 
+// The MCP2515 shares each mask across a bank. Keep the sender serial open
+// and minimize extra matches against the HP/Dominator V6 message list.
+constexpr unsigned long holleyFilterIds[] = {
+  HolleyRpm & HolleyRxBank0Mask,                  // RPM, AFR, fuel flow, Baro
+  HolleyGear & HolleyRxBank0Mask,                 // Gear and transmission temperature
+  HolleyMap & HolleyRxBank1Mask,                  // MAP and MAT
+  HolleyFlexFuel & HolleyRxBank1Mask,             // Flex Fuel
+  HolleyConverterSlip & HolleyRxBank1Mask,        // Converter slip and input shaft speed
+  HolleyConverterPressure & HolleyRxBank1Mask     // Converter pressure and Park
+};
+
+constexpr bool holleyFilterAccepts(unsigned long id)
+{
+  for (unsigned i = 0; i < sizeof(holleyFilterIds) / sizeof(holleyFilterIds[0]); ++i)
+  {
+    const auto mask = i < 2 ? HolleyRxBank0Mask : HolleyRxBank1Mask;
+    if ((id & mask) == holleyFilterIds[i])
+      return true;
+  }
+  return false;
+}
+
+constexpr bool holleyFiltersCoverInputs()
+{
+  for (const auto &channel : holleyTelemetry)
+    if (!holleyFilterAccepts(channel.id))
+      return false;
+  return holleyFilterAccepts(HolleyPark) && holleyFilterAccepts(HolleyGear);
+}
+
+static_assert(holleyFiltersCoverInputs(), "CAN2 filters must admit all gateway inputs");
+
 bool setupCan2()
 {
   can2Spi.begin(Can2Sck, Can2Miso, Can2Mosi, Can2Cs);
@@ -134,17 +166,9 @@ bool setupCan2()
       can2.init_Mask(1, 1, HolleyRxBank1Mask) != CAN_OK)
     return false;
 
-  // RXB0 accepts gear, park, transmission temperature, RPM, fuel flow, and ethanol.
-  // RXB1 admits AFR, MAP/MAT, Baro, converter signals, and input shaft speed. Software
-  // matches the complete message group to discard unrelated broadcasts.
-  const unsigned long filterIds[] = {
-    HolleyGear & HolleyRxBank0Mask, HolleyRpm & HolleyRxBank0Mask,
-    HolleyAfrAverage & HolleyRxBank1Mask, HolleyMap & HolleyRxBank1Mask,
-    HolleyBaro & HolleyRxBank1Mask, HolleyConverterSlip & HolleyRxBank1Mask
-  };
-  for (byte filter = 0; filter < 6; ++filter)
+  for (byte filter = 0; filter < sizeof(holleyFilterIds) / sizeof(holleyFilterIds[0]); ++filter)
   {
-    if (can2.init_Filt(filter, 1, filterIds[filter]) != CAN_OK)
+    if (can2.init_Filt(filter, 1, holleyFilterIds[filter]) != CAN_OK)
       return false;
   }
 
@@ -185,8 +209,7 @@ HolleyOutput holleyOutputs[] = {
   {HolleyRightFrontSpeed, DashboardRightFrontSpeed},
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
   {HolleyRightRearSpeed, DashboardRightRearSpeed},
-  {HolleyRearWheelSlip, DashboardRearWheelSlip},
-  {HolleyGeneratorCurrent, DashboardGeneratorCurrent, 500000}
+  {HolleyRearWheelSlip, DashboardRearWheelSlip}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -452,16 +475,6 @@ void translateGmFrame(const twai_message_t &frame)
         }
       }
       break;
-    case GmEngineTorqueStatus2:
-      if (length >= 6)
-      {
-        // Byte 5 holds seven amperage bits and one active-low validity bit.
-        if (data[5] & 0x80)
-          discardHolleyOutput(HolleyGeneratorCurrent);
-        else
-          queueHolleyFloat(HolleyGeneratorCurrent, data[5] & 0x7F);
-      }
-      break;
     case GmEngineStatus5:
       if (length >= 6)
       {
@@ -711,6 +724,7 @@ void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte
       {
         channel.sample->value = value;
         channel.sample->receivedAt = millis();
+        channel.sample->staleReported = false;
       }
     }
     return;
@@ -731,13 +745,32 @@ void setPowerPublicationState(PowerPublicationState state)
 
 PowerPublicationState checkPowerInputs(uint32_t now)
 {
+  // A fresh zero fuel-flow report makes AFR and fuel blend irrelevant.
+  const bool fuelCut = fuelFlow.fresh(now) && fuelFlow.value == 0.0f;
+  PowerPublicationState firstBlocked = PowerPublicationState::Sending;
   for (const HolleyTelemetryChannel &channel : holleyTelemetry)
   {
-    if (channel.blockedState != PowerPublicationState::Waiting && !channel.sample->fresh(now))
-      return channel.blockedState;
+    if (channel.blockedState == PowerPublicationState::Waiting ||
+        (fuelCut && (channel.sample == &averageAfr || channel.sample == &ethanolPercent)))
+      continue;
+    CanSample &sample = *channel.sample;
+    if (sample.fresh(now))
+      continue;
+    if (firstBlocked == PowerPublicationState::Sending)
+      firstBlocked = channel.blockedState;
+    if (sample.valid && !sample.staleReported)
+    {
+      // Count each age-out once until another valid sample arrives.
+      sample.staleReported = true;
+      const unsigned index = static_cast<unsigned>(channel.blockedState) - 1;
+      portENTER_CRITICAL(&dashboardLock);
+      ++dashboard.powerStaleEvents[index];
+      portEXIT_CRITICAL(&dashboardLock);
+    }
   }
-  if (engineRpm.value <= 0 || fuelFlow.value <= 0 ||
-      manifoldPressure.value <= 0 || barometricPressure.value <= 0)
+  if (firstBlocked != PowerPublicationState::Sending)
+    return firstBlocked;
+  if (engineRpm.value <= 0 || manifoldPressure.value <= 0 || barometricPressure.value <= 0)
     return PowerPublicationState::ZeroInput;
   return PowerPublicationState::Sending;
 }
@@ -781,29 +814,15 @@ float estimateSteeringDriveHp(uint32_t now, float lowLoadScale, float rpm)
   return lowLoadScale * pressurePsi * flowGpm / (1714.0f * assumedPumpEfficiency);
 }
 
-void publishPowerEstimate(uint32_t now)
+float estimateAirflowLbPerMinute()
 {
-  static uint32_t lastPublish = 0;
-  const PowerPublicationState state = checkPowerInputs(now);
-  if (state != PowerPublicationState::Sending)
-  {
-    // Drop queued estimates if a source goes invalid before they are sent.
-    for (HolleyOutput &output : holleyOutputs)
-      if (output.id == HolleyEstimatedTorque || output.id == HolleyEstimatedPower)
-        output.pending = false;
-    setPowerPublicationState(state);
-    return;
-  }
-  if (now - lastPublish < HolleyEstimateIntervalMs)
-    return;
+  if (fuelFlow.value == 0.0f)
+    return 0.0f;
 
   constexpr float gasolineSg = 0.750f;
   constexpr float ethanolSg = 0.794f;
   constexpr float gasolineStoich = 14.7f;
   constexpr float ethanolStoich = 9.0f;
-  constexpr float hpPerLbMin = 10.5f;
-  // 80 F inlet, 78% compression efficiency. MAT is measured after the rotors.
-  constexpr float blowerCoefficient = 3.91631f;
 
   // Flex Fuel reports a volume fraction. Stoichiometric AFR is mass-weighted.
   const float ethanolVolume = ethanolPercent.value / 100.0f;
@@ -813,7 +832,28 @@ void publishPowerEstimate(uint32_t now)
   // Holley AFR is on the gasoline scale and fuel flow is gasoline-referenced.
   const float lambda = averageAfr.value / gasolineStoich;
   const float correctedFuelFlow = fuelFlow.value * blendSg / gasolineSg;
-  const float airflow = correctedFuelFlow * lambda * blendStoich / 60.0f;
+  return correctedFuelFlow * lambda * blendStoich / 60.0f;
+}
+
+void publishPowerEstimate(uint32_t now)
+{
+  static uint32_t lastPublish = 0;
+  const PowerPublicationState state = checkPowerInputs(now);
+  if (state != PowerPublicationState::Sending)
+  {
+    // Drop queued estimates if a source goes invalid before they are sent.
+    discardHolleyOutput(HolleyEstimatedTorque);
+    discardHolleyOutput(HolleyEstimatedPower);
+    setPowerPublicationState(state);
+    return;
+  }
+  if (now - lastPublish < HolleyEstimateIntervalMs)
+    return;
+
+  constexpr float hpPerLbMin = 10.5f;
+  // 80 F inlet, 78% compression efficiency. MAT is measured after the rotors.
+  constexpr float blowerCoefficient = 3.91631f;
+  const float airflow = estimateAirflowLbPerMinute();
   // Subtract estimated Whipple drive power before converting crank HP to torque.
   const float pressureRatio = std::fmax(1.0f, manifoldPressure.value / barometricPressure.value);
   const float blowerHp = airflow * blowerCoefficient * (std::pow(pressureRatio, 0.286f) - 1.0f);
@@ -828,7 +868,13 @@ void publishPowerEstimate(uint32_t now)
   const float lowLoadScale = std::fmin(1.0f, manifoldVacuumKpa / fullAccessoryCorrectionVacuumKpa);
   const float acDriveHp = estimateAcDriveHp(now, lowLoadScale, engineRpm.value);
   const float steeringDriveHp = estimateSteeringDriveHp(now, lowLoadScale, engineRpm.value);
-  const float netEngineHp = airflow * hpPerLbMin - blowerHp - pumpingHp - acDriveHp - steeringDriveHp;
+  // Use a nominal belt load at idle and above, tapering below idle and near baro.
+  constexpr float nominalAlternatorHp = 1.5f;
+  constexpr float fullAlternatorLossRpm = 750.0f;
+  const float alternatorDriveHp = nominalAlternatorHp * lowLoadScale *
+                                  std::fmin(1.0f, engineRpm.value / fullAlternatorLossRpm);
+  const float netEngineHp = airflow * hpPerLbMin - blowerHp - pumpingHp -
+                            acDriveHp - steeringDriveHp - alternatorDriveHp;
   const float engineTorque = netEngineHp * 5252.0f / engineRpm.value;
 
   if (!std::isfinite(airflow) || !std::isfinite(netEngineHp) || !std::isfinite(engineTorque))
@@ -934,6 +980,34 @@ void setup()
   Serial.println("Gateway ready: CAN1 GM 500 kbps, CAN2 Holley 1 Mbps");
 }
 
+void countCan2ReceiveOverflows(uint32_t now)
+{
+  static uint32_t lastPoll = now;
+  if (now - lastPoll < 10)
+    return;
+  lastPoll = now;
+
+  const byte overflows = can2.getError() & (MCP_EFLG_RX0OVR | MCP_EFLG_RX1OVR);
+  if (!overflows)
+    return;
+
+  // The library exposes EFLG reads but no clear operation. Clear only the
+  // observed overflow bits so a later overflow can be counted again.
+  can2Spi.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(Can2Cs, LOW);
+  can2Spi.transfer(MCP_BITMOD);
+  can2Spi.transfer(MCP_EFLG);
+  can2Spi.transfer(overflows);
+  can2Spi.transfer(0);
+  digitalWrite(Can2Cs, HIGH);
+  can2Spi.endTransaction();
+
+  portENTER_CRITICAL(&dashboardLock);
+  dashboard.can2Rx0Overflows += (overflows & MCP_EFLG_RX0OVR) != 0;
+  dashboard.can2Rx1Overflows += (overflows & MCP_EFLG_RX1OVR) != 0;
+  portEXIT_CRITICAL(&dashboardLock);
+}
+
 void reportCanStatus(uint32_t now)
 {
   static uint32_t lastReport = now;
@@ -974,8 +1048,11 @@ void loop()
     return;
   }
 
-  // Service both directions in one task. All MCP2515 SPI calls share this owner.
-  bool didWork = pollHolley();
+  // Drain queued Holley frames before a blocking send. Cap the batch so
+  // sustained traffic still leaves a turn for GM receive and timed outputs.
+  bool didWork = false;
+  for (unsigned i = 0; i < HolleyReceiveBatchSize && pollHolley(); ++i)
+    didWork = true;
   twai_message_t gmFrame;
   if (twai_receive(&gmFrame, 0) == ESP_OK)
   {
@@ -993,6 +1070,7 @@ void loop()
   publishWheelSpeeds();
   if (serviceHolleyOutput())
     didWork = true;
+  countCan2ReceiveOverflows(now);
   reportCanStatus(now);
 
   if (!didWork || now - lastYield >= 10)
