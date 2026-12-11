@@ -103,6 +103,7 @@ big-endian IEEE 754 float. Byte offsets are zero-based.
 | `0x3F9` | A/C high-side pressure (psi) | `0x1E20A001` | Byte 7 × 14 ÷ 6.895 |
 | `0x3F1` | Outside air (°F) | `0x1E212001` | (Byte 7 × 0.5 − 40) × 1.8 + 32 |
 | `0x1E5` | Steering wheel angle (degrees) | `0x1E216001` | Signed big-endian bytes 1–2 ÷ 16, when byte 0 bit 7 is clear |
+| `0x1C3` | Generator current (A) | `0x1E216002` | Byte 5 bits 6–0, 1 A per count, when byte 5 bit 7 is clear |
 
 ### Holley CAN I/O steering input
 
@@ -157,6 +158,14 @@ frame for 500 ms, the gateway stops publishing rear slip. When either axle
 starts reporting again, 0% resumes until all four readings are valid and the
 front average reaches 5 MPH.
 
+### Generator current logging
+
+Configure **CAN Serial 2, Input #6** as a numeric input in **A**, with a
+range of 0–127 A. The gateway publishes valid readings, including zero,
+at approximately 50 Hz. It suppresses updates when GM marks the signal
+invalid or the source has been absent for 500 ms. The 7-bit GM field cannot
+represent the Mechman's full rated output. It is used for logging only.
+
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,
@@ -194,6 +203,23 @@ reports 0 hp. Set the Holley torque input range to include negative values.
 Pumping loss is zero at or above barometric pressure, preserving the
 boosted calibration. Actual losses vary with exhaust pressure, cam timing,
 and operating conditions.
+
+The A/C estimate uses the GM compressor command (`0x3D1`), valid high-side
+gauge pressure (`0x3F9`), and engine RPM. The Sanden SD7H15 baseline is
+approximately 1.5 kW at 1,000 compressor RPM and a 1,474 kPa pressure rise.
+The model scales this by compressor speed and estimated pressure rise,
+using 196 kPa gauge as the initial suction pressure assumption. The
+initial compressor-to-engine pulley ratio is 1.0 and is adjustable in
+`estimateAcDriveHp()`. The correction requires a fresh ON command and
+valid pressure, tapers over the last 10 kPa below baro, and reaches zero
+at atmospheric MAP and in boost.
+
+The Type II steering estimate uses a nominal 850 psi and 2 GPM with 60%
+pump efficiency. It scales flow up to the rated value at 800 engine RPM
+and scales pressure with the absolute steering-angle rate up to the rated
+value at 180 degrees/s. The result is an estimate of the incremental load
+while the wheel is moving. The gateway requires fresh valid steering data
+and applies the same 10 kPa taper below baro as the A/C correction.
 
 A bench vector with 6,887 rpm, gasoline-scale AFR 12.20, fuel flow
 845.8 lb/hr, E80, MAP 183.3336 kPa, and barometric pressure 101.3529 kPa
@@ -254,7 +280,7 @@ Run the full regression suite with:
 python3 gateway_can_bench.py --all-tests
 ```
 
-The full run takes about 2½ minutes by default. It runs the 30-second steady
+The full run takes about 3½ minutes by default. It runs the 30-second steady
 test at 10 Hz and 5 Hz, then runs each phased test. It prints a summary and
 returns a nonzero exit status if a run fails. Use `--scenario` to run one
 test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
@@ -263,11 +289,13 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 |---|---|
 | `steady` | Output values and per-ID timing, including duplicate sends |
 | `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
-| `estimator-load` | Existing boosted outputs, the MAP correction at cruise, no correction at atmospheric MAP, and negative torque with 0 hp when pumping losses exceed gross power |
+| `estimator-load` | Pumping and A/C corrections, missing or invalid A/C telemetry, original boosted outputs, and signed torque. |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
 | `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
 | `rear-slip` | Continuous 0% at a stop, below the 5 MPH front reference threshold, at equal speeds, or with slower rear wheels. Positive slip with faster rear wheels above the threshold. |
+| `steering-load` | Steering rate, pump flow versus RPM, invalid and missing steering, and unchanged boosted outputs |
+| `generator-current` | Valid zero and nonzero current, the 127 A field limit, invalid status, timeout, and recovery |
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
 
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
@@ -277,7 +305,7 @@ leaving other GM traffic active. The rear-slip threshold test brackets 5 MPH wit
 and 5.6 MPH because pulse quantization in the 250 ms window makes an exact
 5 MPH reference unreliable on the Pi bench.
 
-The tester checks the payload and receive rate of each of the 17 gateway
+The tester checks the payload and receive rate of each of the 18 gateway
 outputs after a 1.25-second warm-up. Per-ID rate limits detect over- and
 under-transmission, including when extra frames have identical payloads.
 
@@ -313,19 +341,30 @@ common unexpected payloads.
 python3 gateway_can_bench.py --scenario estimator-load
 ```
 
-In Flask, select **Horsepower and torque calculations**.
-The test compares the Holley output values for four operating points.
-The cruise and atmospheric phases use the same RPM, AFR, fuel flow,
-barometric pressure, and ethanol content to isolate the MAP correction.
-The final phase reduces fuel flow enough for pumping loss to exceed gross
-power, which must produce a negative torque estimate and 0 hp.
+In Flask, select **Horsepower and torque calculations**. The regression
+compares signed torque and horsepower for the original boost vector and
+for below-baro operation. It exercises A/C command, high-side pressure,
+engine RPM, the taper approaching baro, and expired or invalid GM inputs.
 
-| Test phase | Expected torque | Expected horsepower |
+| Representative test phase | Expected torque | Expected horsepower |
 |---|---:|---:|
-| Original boosted vector | 921.30 lb-ft | 1,208.11 hp |
-| Cruise, 36.4 kPa MAP | 32.18 lb-ft | 10.23 hp |
-| Same cruise inputs, 98.5 kPa MAP and baro | 59.30 lb-ft | 18.86 hp |
+| Original boosted vector, A/C on | 921.30 lb-ft | 1,208.11 hp |
+| Cruise at 36.4 kPa MAP, A/C off | 32.18 lb-ft | 10.23 hp |
+| Same cruise inputs, A/C on at 241.6 psi high-side | 21.65 lb-ft | 6.88 hp |
+| Same cruise inputs, A/C on at 142.1 psi high-side | 26.56 lb-ft | 8.45 hp |
+| Atmospheric MAP, A/C on | 59.30 lb-ft | 18.86 hp |
 | Vacuum with gross power below pumping loss | −21.79 lb-ft | 0 hp |
+
+### Power steering load regression
+
+```bash
+python3 gateway_can_bench.py --scenario steering-load
+```
+
+In Flask, select **Power steering load**. The bench compares a stationary
+steering wheel with left and right turns,
+checks the RPM and pressure limits and the taper near baro, and verifies
+that invalid or expired steering data does not reduce the estimate.
 
 ### Holley status and recovery
 

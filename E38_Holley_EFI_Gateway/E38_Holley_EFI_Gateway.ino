@@ -21,6 +21,7 @@ constexpr uint32_t GmNonDrivenWheels = 0x0C5;
 constexpr float FrontWheelCountsPerMile = 34762.31f; // 55 counts/rev, nominal 275/55R20.
 constexpr float RearWheelCountsPerMile = 20225.35f;  // 32 counts/rev, nominal 275/55R20.
 
+constexpr uint32_t GmEngineTorqueStatus2 = 0x1C3;
 constexpr uint32_t GmEngineStatus5 = 0x4D1;
 constexpr uint32_t GmEngineStatus2 = 0x3D1;
 constexpr uint32_t GmEngineStatus3 = 0x3F9;
@@ -49,6 +50,7 @@ constexpr unsigned long HolleyRightFrontSpeed = 0x1E206002UL; // CAN Serial 2, I
 constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, Input #3
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
+constexpr unsigned long HolleyGeneratorCurrent = 0x1E216002UL; // CAN Serial 2, Input #6, A
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
@@ -74,7 +76,7 @@ bool parkFlag = true;
 uint32_t can1TxFailures = 0;
 uint32_t can2TxFailures = 0;
 
-struct HolleySample
+struct CanSample
 {
   float value = 0;
   uint32_t receivedAt = 0;
@@ -86,9 +88,11 @@ struct HolleySample
   }
 };
 
-HolleySample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
-HolleySample converterSlip, converterPressure, transmissionTemperature, holleyGearSample;
-HolleySample inputShaftSpeed;
+CanSample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+CanSample converterSlip, converterPressure, transmissionTemperature, holleyGearSample;
+CanSample inputShaftSpeed;
+CanSample gmAcIndicator, gmAcHighSideKpa;
+CanSample gmSteeringAngle, gmSteeringRate;
 uint32_t gearChangedAt = 0;
 bool gearSettling = true;
 bool transmissionTemperatureSeen = false;
@@ -97,7 +101,7 @@ struct HolleyTelemetryChannel
 {
   unsigned long id;
   unsigned dashboardIndex;
-  HolleySample *sample; // Null for display-only telemetry.
+  CanSample *sample; // Null for display-only telemetry.
   PowerPublicationState blockedState;
   float minimum;
   float maximum;
@@ -181,7 +185,8 @@ HolleyOutput holleyOutputs[] = {
   {HolleyRightFrontSpeed, DashboardRightFrontSpeed},
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
   {HolleyRightRearSpeed, DashboardRightRearSpeed},
-  {HolleyRearWheelSlip, DashboardRearWheelSlip}
+  {HolleyRearWheelSlip, DashboardRearWheelSlip},
+  {HolleyGeneratorCurrent, DashboardGeneratorCurrent, 500000}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -447,6 +452,16 @@ void translateGmFrame(const twai_message_t &frame)
         }
       }
       break;
+    case GmEngineTorqueStatus2:
+      if (length >= 6)
+      {
+        // Byte 5 holds seven amperage bits and one active-low validity bit.
+        if (data[5] & 0x80)
+          discardHolleyOutput(HolleyGeneratorCurrent);
+        else
+          queueHolleyFloat(HolleyGeneratorCurrent, data[5] & 0x7F);
+      }
+      break;
     case GmEngineStatus5:
       if (length >= 6)
       {
@@ -456,11 +471,18 @@ void translateGmFrame(const twai_message_t &frame)
       break;
     case GmEngineStatus2:
       if (length >= 5)
-        queueHolleyFloat(HolleyAcKick, (data[4] >> 5) & 1);
+      {
+        gmAcIndicator = {static_cast<float>((data[4] >> 5) & 1), millis(), true};
+        queueHolleyFloat(HolleyAcKick, gmAcIndicator.value);
+      }
       break;
     case GmEngineStatus3:
       if (length >= 8)
-        queueHolleyFloat(HolleyAcPressure, (data[7] * 14) / 6.895);
+      {
+        // GM byte 0 bit 1 marks the gauge-pressure sample invalid.
+        gmAcHighSideKpa = {data[7] * 14.0f, millis(), (data[0] & 0x02) == 0};
+        queueHolleyFloat(HolleyAcPressure, gmAcHighSideKpa.value / 6.895);
+      }
       break;
     case GmSteeringWheelAngle:
       if (length >= 3 && !(data[0] & 0x80))
@@ -469,7 +491,26 @@ void translateGmFrame(const twai_message_t &frame)
         int32_t angleRaw = (uint16_t(data[1]) << 8) | data[2];
         if (angleRaw >= 0x8000)
           angleRaw -= 0x10000;
-        queueHolleyFloat(HolleySteeringWheelAngle, angleRaw / 16.0f);
+        const float angle = angleRaw / 16.0f;
+        const uint32_t now = millis();
+        const uint32_t elapsedMs = now - gmSteeringAngle.receivedAt;
+        if (!gmSteeringAngle.fresh(now))
+        {
+          gmSteeringAngle = {angle, now, true};
+          gmSteeringRate.valid = false;
+        }
+        else if (elapsedMs != 0)
+        {
+          const float degreesPerSecond = std::fabs(angle - gmSteeringAngle.value) * 1000.0f / elapsedMs;
+          gmSteeringRate = {degreesPerSecond, now, true};
+          gmSteeringAngle = {angle, now, true};
+        }
+        queueHolleyFloat(HolleySteeringWheelAngle, angle);
+      }
+      else
+      {
+        gmSteeringAngle.valid = false;
+        gmSteeringRate.valid = false;
       }
       break;
     case GmOutsideAir:
@@ -701,6 +742,45 @@ PowerPublicationState checkPowerInputs(uint32_t now)
   return PowerPublicationState::Sending;
 }
 
+float estimateAcDriveHp(uint32_t now, float lowLoadScale, float rpm)
+{
+  if (lowLoadScale <= 0.0f || !gmAcIndicator.fresh(now) ||
+      gmAcIndicator.value == 0.0f || !gmAcHighSideKpa.fresh(now, 750))
+    return 0.0f;
+
+  // SD7H15 chart: about 1.5 kW at 1,000 compressor RPM and a
+  // 1,670 / 196 kPa gauge discharge / suction test point.
+  constexpr float compressorToEngineSpeedRatio = 1.0f; // Crank pulley diameter / compressor pulley diameter.
+  constexpr float referenceCompressorRpm = 1000.0f;
+  constexpr float referenceDriveHp = 1.5f * 1.341022f;
+  constexpr float assumedSuctionKpa = 196.0f;
+  constexpr float referenceDischargeKpa = 1670.0f;
+
+  const float pressureRiseKpa = std::fmax(0.0f, gmAcHighSideKpa.value - assumedSuctionKpa);
+  const float pressureScale = pressureRiseKpa / (referenceDischargeKpa - assumedSuctionKpa);
+  const float compressorSpeedScale = rpm * compressorToEngineSpeedRatio / referenceCompressorRpm;
+  return referenceDriveHp * compressorSpeedScale * pressureScale * lowLoadScale;
+}
+
+float estimateSteeringDriveHp(uint32_t now, float lowLoadScale, float rpm)
+{
+  if (!gmSteeringRate.fresh(now) || lowLoadScale <= 0.0f)
+    return 0.0f;
+
+  constexpr float ratedPressurePsi = 850.0f;
+  constexpr float ratedFlowGpm = 2.0f;
+  constexpr float assumedPumpEfficiency = 0.60f;
+  constexpr float engineRpmAtRatedFlow = 800.0f;
+  constexpr float steeringRateAtRatedPressure = 180.0f;
+
+  // Rotation rate approximates transient assist demand. Holding a steady
+  // angle gives no information about how much pressure the rack needs.
+  const float flowGpm = ratedFlowGpm * std::fmin(1.0f, rpm / engineRpmAtRatedFlow);
+  const float pressurePsi = ratedPressurePsi *
+                            std::fmin(1.0f, gmSteeringRate.value / steeringRateAtRatedPressure);
+  return lowLoadScale * pressurePsi * flowGpm / (1714.0f * assumedPumpEfficiency);
+}
+
 void publishPowerEstimate(uint32_t now)
 {
   static uint32_t lastPublish = 0;
@@ -744,7 +824,11 @@ void publishPowerEstimate(uint32_t now)
   constexpr float pumpingLbFtPerKpa = 1000.0f * engineDisplacementM3 * lbFtPerNewtonMeter / 12.5663706f;
   const float manifoldVacuumKpa = std::fmax(0.0f, barometricPressure.value - manifoldPressure.value);
   const float pumpingHp = (manifoldVacuumKpa * pumpingLbFtPerKpa) * engineRpm.value / 5252.0f;
-  const float netEngineHp = airflow * hpPerLbMin - blowerHp - pumpingHp;
+  constexpr float fullAccessoryCorrectionVacuumKpa = 10.0f;
+  const float lowLoadScale = std::fmin(1.0f, manifoldVacuumKpa / fullAccessoryCorrectionVacuumKpa);
+  const float acDriveHp = estimateAcDriveHp(now, lowLoadScale, engineRpm.value);
+  const float steeringDriveHp = estimateSteeringDriveHp(now, lowLoadScale, engineRpm.value);
+  const float netEngineHp = airflow * hpPerLbMin - blowerHp - pumpingHp - acDriveHp - steeringDriveHp;
   const float engineTorque = netEngineHp * 5252.0f / engineRpm.value;
 
   if (!std::isfinite(airflow) || !std::isfinite(netEngineHp) || !std::isfinite(engineTorque))

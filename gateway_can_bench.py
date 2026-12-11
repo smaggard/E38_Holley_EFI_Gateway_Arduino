@@ -23,6 +23,14 @@ AF_CAN = getattr(socket, "AF_CAN", 29)
 CAN_RAW = getattr(socket, "CAN_RAW", 1)
 WARMUP_SECONDS = 1.25
 HOLLEY_RATE_BOUNDS = (47.0, 54.0)
+GM_STEERING_ID = 0x1E5
+HOLLEY_STEERING_ID = 0x1E216001
+GM_GENERATOR_STATUS_ID = 0x1C3
+HOLLEY_GENERATOR_CURRENT_ID = 0x1E216002
+GM_AC_INDICATOR_ID = 0x3D1
+GM_AC_PRESSURE_ID = 0x3F9
+HOLLEY_AC_INDICATOR_ID = 0x1E206001
+HOLLEY_AC_PRESSURE_ID = 0x1E20A001
 ENGINE_RPM_ID = 0x1E005000
 AVERAGE_AFR_ID = 0x1E021000
 FUEL_FLOW_ID = 0x1E045000
@@ -123,17 +131,48 @@ AIR_PHASES = (
     ("Outside-air source absent", None, None),
     ("Outside air restored at 86 F", bytes.fromhex("00 00 00 00 00 00 00 8C"), 86),
 )
-# The cruise vectors use the same RPM, AFR, baro and ethanol content.
-# The first phase uses the original boosted stimulus to catch calibration changes.
+# Columns: phase, MAP kPa, RPM, fuel lb/hr, A/C command, pressure byte,
+# invalid-pressure flag, expected lb-ft and hp. A None command or pressure
+# omits that GM frame. A None MAP selects the original boosted Holley input.
 ESTIMATOR_LOAD_PHASES = (
-    ("Boosted estimate", None, None, 921.30, 1208.11),
-    ("Cruise with manifold vacuum", 36.4, 11.14, 32.18, 10.23),
-    ("Cruise inputs at atmospheric MAP", 98.5, 11.14, 59.30, 18.86),
-    ("Pumping loss exceeds gross power", 36.4, 1.0, -21.79, 0),
+    ("Boosted estimate with A/C on", None, None, None, 1, 119, False, 921.30, 1208.11),
+    ("Cruise with A/C off", 36.4, 1670, 11.14, 0, 119, False, 32.18, 10.23),
+    ("Cruise with A/C on", 36.4, 1670, 11.14, 1, 119, False, 21.65, 6.88),
+    ("A/C on at lower high-side pressure", 36.4, 1670, 11.14, 1, 70, False, 26.56, 8.45),
+    ("A/C on at higher RPM", 36.4, 2505, 11.14, 1, 119, False, 1.88, 0.90),
+    ("A/C correction tapers near baro", 93.5, 1670, 11.14, 1, 119, False, 51.85, 16.49),
+    ("Atmospheric MAP with A/C on", 98.5, 1670, 11.14, 1, 119, False, 59.30, 18.86),
+    ("Cruise with A/C command absent", 36.4, 1670, 11.14, None, 119, False, 32.18, 10.23),
+    ("Cruise with A/C pressure absent", 36.4, 1670, 11.14, 1, None, False, 32.18, 10.23),
+    ("Cruise with A/C pressure invalid", 36.4, 1670, 11.14, 1, 119, True, 32.18, 10.23),
+    ("Pumping loss exceeds gross power", 36.4, 1670, 1.0, 0, 119, False, -21.79, 0),
+)
+GENERATOR_CURRENT_PHASES = (
+    ("Generator current at zero", 0, 0),
+    ("Generator current at 48 A", 48, 48),
+    ("Generator current at the 127 A limit", 127, 127),
+    ("Generator status absent", None, None),
+    ("Generator status returns", 48, 48),
+    ("GM marks generator current invalid", 0xB0, None),
+    ("Valid zero returns", 0, 0),
+)
+# Columns: label, MAP kPa, RPM, steering rate in degrees/sec, angle status,
+# expected lb-ft and hp. A None MAP keeps the original boosted inputs.
+STEERING_LOAD_PHASES = (
+    ("Steering held at 90 degrees", 36.4, 1670, 0, "valid", 32.18, 10.23),
+    ("Steering left at 90 degrees/sec", 36.4, 1670, -90, "valid", 29.58, 9.41),
+    ("Steering right at 90 degrees/sec", 36.4, 1670, 90, "valid", 29.58, 9.41),
+    ("Fast steering below rated pump flow", 36.4, 600, 240, "valid", 127.09, 14.52),
+    ("Steering correction tapers near baro", 93.5, 1670, 180, "valid", 54.52, 17.34),
+    ("Steering under boost", None, None, 180, "valid", 921.30, 1208.11),
+    ("Steering frame absent", 36.4, 1670, 0, "absent", 32.18, 10.23),
+    ("Steering frame invalid", 36.4, 1670, 180, "invalid", 32.18, 10.23),
 )
 SCENARIO_PHASE_COUNTS = {
     "status": len(STATUS_PHASES),
     "estimator-load": len(ESTIMATOR_LOAD_PHASES),
+    "generator-current": len(GENERATOR_CURRENT_PHASES),
+    "steering-load": len(STEERING_LOAD_PHASES),
     "transmission": len(TRANSMISSION_PHASES),
     "converter": len(CONVERTER_PHASES),
     "wheel-faults": len(WHEEL_FAULT_PHASES),
@@ -164,14 +203,20 @@ def wheel_packet(mph, counts_per_mile, elapsed, sequence, start_count=0, fault_f
     return struct.pack(">HH", (flags << 8) | ((total + start_count) & 1023), ticks & 65535)
 
 
+def generator_status_frame(current_byte):
+    # Preserve the capture's torque bytes and clear the generator control flag.
+    return bytes.fromhex("07 F3 07 07 00") + bytes([current_byte, 0, 0])
+
+
 def input_schedule(stimulus_hz=10.0):
     """Return (bus, ID, period, start offset, payload function) entries."""
     gm_inputs = [
         (0x4D1, bytes.fromhex("00 00 00 80 00 80 00 00")),
-        (0x3D1, bytes.fromhex("00 00 00 00 20 00 00 00")),
-        (0x3F9, bytes.fromhex("00 00 00 00 00 00 00 32")),
+        (GM_AC_INDICATOR_ID, bytes.fromhex("00 00 00 00 20 00 00 00")),
+        (GM_AC_PRESSURE_ID, bytes.fromhex("00 00 00 00 00 00 00 32")),
         (OUTSIDE_AIR_ID, bytes.fromhex("00 00 00 00 00 00 00 78")),
-        (0x1E5, bytes.fromhex("40 FA 60 00 00 00 00 00")),
+        (GM_STEERING_ID, bytes.fromhex("40 FA 60 00 00 00 00 00")),
+        (GM_GENERATOR_STATUS_ID, generator_status_frame(48)),
     ]
     holley_inputs = [
         (ENGINE_RPM_ID, 6887, 0),    # Engine RPM
@@ -301,11 +346,11 @@ def expected_outputs():
     }
     holley = {
         0x1E202001: Check("Holley fuel level (%)", 50.1961, 0.02),
-        0x1E206001: Check("Holley A/C command", 1, 0.001),
-        0x1E20A001: Check("Holley A/C pressure (psi)", 101.5228, 0.02),
+        HOLLEY_AC_INDICATOR_ID: Check("Holley A/C command", 1, 0.001),
+        HOLLEY_AC_PRESSURE_ID: Check("Holley A/C pressure (psi)", 101.5228, 0.02),
         0x1E20E001: Check("Holley reduced power", 1, 0.001),
         OUTSIDE_AIR_OUTPUT: Check("Holley outside air (F)", 68, 0.02),
-        0x1E216001: Check("Holley steering angle (deg)", -90, 0.02),
+        HOLLEY_STEERING_ID: Check("Holley steering angle (deg)", -90, 0.02),
         POWER_OUTPUT_IDS[0]: Check("Holley torque (lb-ft)", 921.30, 0.5),
         POWER_OUTPUT_IDS[1]: Check("Holley horsepower", 1208.11, 0.5),
         WHEEL_OUTPUTS[0]: Check("Holley left front (MPH)", 30, 2),
@@ -313,6 +358,7 @@ def expected_outputs():
         WHEEL_OUTPUTS[2]: Check("Holley left rear (MPH)", 33, 2),
         WHEEL_OUTPUTS[3]: Check("Holley right rear (MPH)", 33, 2),
         REAR_SLIP_OUTPUT: Check("Holley rear slip (%)", 10, 7),
+        HOLLEY_GENERATOR_CURRENT_ID: Check("Holley generator current (A)", 48),
     }
     return {(0, i): check for i, check in gm.items()} | {
         (1, i | CAN_EFF_FLAG): check for i, check in holley.items()
@@ -623,17 +669,67 @@ def gm_recovery_phases(checks):
 
 def estimator_load_phases(checks):
     torque, power = map(holley_key, POWER_OUTPUT_IDS)
+    indicator = holley_key(HOLLEY_AC_INDICATOR_ID)
+    pressure = holley_key(HOLLEY_AC_PRESSURE_ID)
     cruise = {holley_key(can_id): holley_value(value) for can_id, value in (
-        (ENGINE_RPM_ID, 1670), (AVERAGE_AFR_ID, 13.41), (BARO_ID, 98.5), (FLEX_FUEL_ID, 79.22),
+        (AVERAGE_AFR_ID, 13.41), (BARO_ID, 98.5), (FLEX_FUEL_ID, 79.22),
     )}
     phases = []
-    for label, map_kpa, fuel_flow, lbft, hp in ESTIMATOR_LOAD_PHASES:
-        inputs = {}
+    for label, map_kpa, rpm, flow, command, raw_pressure, invalid, lbft, hp in ESTIMATOR_LOAD_PHASES:
+        command_frame = None if command is None else bytes(4) + bytes([command << 5]) + bytes(3)
+        pressure_frame = (None if raw_pressure is None else
+                          bytes([0x02 if invalid else 0]) + bytes(6) + bytes([raw_pressure]))
+        pressure_psi = None if raw_pressure is None else raw_pressure * 14 / 6.895
+        inputs = {(0, GM_AC_INDICATOR_ID): command_frame, (0, GM_AC_PRESSURE_ID): pressure_frame}
         if map_kpa is not None:
-            inputs = {**cruise, holley_key(MAP_ID): holley_value(map_kpa),
-                      holley_key(FUEL_FLOW_ID): holley_value(fuel_flow)}
-        expected = {torque: (lbft, 0.10),
-                    power: (hp, 0.05 if hp > 0 else 0)}
+            inputs.update(cruise)
+            inputs[holley_key(MAP_ID)] = holley_value(map_kpa)
+            inputs[holley_key(ENGINE_RPM_ID)] = holley_value(rpm)
+            inputs[holley_key(FUEL_FLOW_ID)] = holley_value(flow)
+        expected = {torque: (lbft, 0.10), power: (hp, 0.05 if hp > 0 else 0),
+                    indicator: (command, 0.001), pressure: (pressure_psi, 0.02)}
+        phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
+    return phases
+
+
+def steering_stimulus(rate, stamp_hz, valid):
+    flag = 0x40 if valid else 0xC0
+    if rate == 0:
+        return struct.pack(">Bh5x", flag, 90 * 16)
+
+    step_deg = abs(rate) / stamp_hz
+    half_span = int(500 / step_deg)
+    direction = 1 if rate > 0 else -1
+
+    def payload_at(_, seq):
+        # Reverse at discrete sample boundaries so long runs stay in range.
+        position = half_span - abs(seq % (4 * half_span) - 2 * half_span)
+        return struct.pack(">Bh5x", flag, round(direction * position * step_deg * 16))
+
+    return payload_at
+
+
+def steering_load_phases(checks, stimulus_hz):
+    torque, power = map(holley_key, POWER_OUTPUT_IDS)
+    steering = holley_key(HOLLEY_STEERING_ID)
+    indicator = holley_key(HOLLEY_AC_INDICATOR_ID)
+    cruise = {holley_key(can_id): holley_value(value) for can_id, value in (
+        (AVERAGE_AFR_ID, 13.41), (FUEL_FLOW_ID, 11.14), (BARO_ID, 98.5), (FLEX_FUEL_ID, 79.22),
+    )}
+    phases = []
+    for label, map_kpa, rpm, rate, status, lbft, hp in STEERING_LOAD_PHASES:
+        payload = None if status == "absent" else steering_stimulus(rate, stimulus_hz, status == "valid")
+        inputs = {(0, GM_STEERING_ID): payload, (0, GM_AC_INDICATOR_ID): bytes(8)}
+        if map_kpa is not None:
+            inputs.update(cruise)
+            inputs[holley_key(MAP_ID)] = holley_value(map_kpa)
+            inputs[holley_key(ENGINE_RPM_ID)] = holley_value(rpm)
+
+        angle = None if status != "valid" else (0 if rate else 90)
+        loss_active = map_kpa is not None and rate != 0 and status == "valid"
+        expected = {torque: (lbft, 1.0 if loss_active else 0.10),
+                    power: (hp, 0.12 if loss_active else 0.05),
+                    steering: (angle, 500 if rate else 0.01), indicator: (0, 0.001)}
         phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
     return phases
 
@@ -652,6 +748,16 @@ def build_phases(scenario, checks, phase_seconds, stimulus_hz):
         return phases
     if scenario == "estimator-load":
         return estimator_load_phases(checks)
+    if scenario == "steering-load":
+        return steering_load_phases(checks, stimulus_hz)
+    if scenario == "generator-current":
+        source = (0, GM_GENERATOR_STATUS_ID)
+        output = holley_key(HOLLEY_GENERATOR_CURRENT_ID)
+        return [
+            Phase(label, {source: None if raw is None else generator_status_frame(raw)},
+                  phase_checks(checks, {output: (amps, 0)}), STATUS_SETTLE_SECONDS)
+            for label, raw, amps in GENERATOR_CURRENT_PHASES
+        ]
     if scenario == "transmission":
         return transmission_phases(checks, stimulus_hz)
     if scenario == "converter":

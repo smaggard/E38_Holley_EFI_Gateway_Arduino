@@ -28,6 +28,8 @@ SCENARIO_LABELS = {
     "steady": "Steady traffic",
     "status": "Holley status and recovery",
     "estimator-load": "Horsepower and torque calculations",
+    "steering-load": "Power steering load",
+    "generator-current": "Generator current logging",
     "transmission": "Transmission and locked-shift hold",
     "converter": "Converter slip and pressure",
     "wheel-faults": "Wheel sensor faults",
