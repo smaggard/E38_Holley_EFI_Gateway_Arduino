@@ -289,14 +289,34 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 |---|---|
 | `steady` | Output values and per-ID timing, including duplicate sends |
 | `status` | Flex Fuel status acceptance, invalid and missing telemetry, and torque and horsepower recovery |
-| `estimator-load` | Pumping and A/C corrections, missing or invalid A/C telemetry, original boosted outputs, and signed torque. |
+| `estimator-load` | Pumping, A/C and nominal alternator corrections, original boosted outputs, signed torque during fuel cut, and fuel-flow dropout and recovery. |
+| `log-replay` | Replays the 112629 Holley log through a positive-fuel flat spot and a zero-fuel cut. Checks for changing crank torque, changing horsepower while fueled, zero hp during fuel cut, and continuous CAN output in both sections. |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
 | `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
 | `rear-slip` | Continuous 0% at a stop, below the 5 MPH front reference threshold, at equal speeds, or with slower rear wheels. Positive slip with faster rear wheels above the threshold. |
 | `steering-load` | Steering rate, pump flow versus RPM, invalid and missing steering, and unchanged boosted outputs |
-| `generator-current` | Valid zero and nonzero current, the 127 A field limit, invalid status, timeout, and recovery |
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
+
+The `log-replay`, `estimator-load`, and `steering-load` scenarios use the
+behavior and calibration from the `1.0.6-can2-test` OTA build, including
+the nominal alternator correction and signed torque during fuel cut.
+Flash that test build on the gateway before running these checks.
+
+Run the 112629 replay on its own:
+
+```bash
+python3 gateway_can_bench.py --scenario log-replay
+```
+
+In the Flask app, choose **112629 fuel cut and flat spot**. The replay also
+runs in the full regression suite.
+It replays six engine inputs from 93.916–99.666 s and 193.464–199.196 s of the
+112629 export using the selected 5 or 10 Hz stimulus rate. The Pi checks
+the gateway's CAN output at approximately 50 Hz. The fixture contains the
+needed samples, so the Pi does not need the original CSV. The test checks for
+changing outputs while fueled and changing negative torque with continuously
+published zero horsepower during fuel cut. A gap over 100 ms fails the test.
 
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
 tests change only the left rear sensor record. The dropout tests first stop
