@@ -23,6 +23,11 @@ AF_CAN = getattr(socket, "AF_CAN", 29)
 CAN_RAW = getattr(socket, "CAN_RAW", 1)
 WARMUP_SECONDS = 1.25
 HOLLEY_RATE_BOUNDS = (47.0, 54.0)
+ENGINE_RPM_ID = 0x1E005000
+AVERAGE_AFR_ID = 0x1E021000
+FUEL_FLOW_ID = 0x1E045000
+MAP_ID = 0x1E071000
+BARO_ID = 0x1E081000
 FLEX_FUEL_ID = 0x1E4AD000
 FLEX_FUEL_PERCENT = 80
 POWER_OUTPUT_IDS = (0x1E21A001, 0x1E21E001)
@@ -118,8 +123,17 @@ AIR_PHASES = (
     ("Outside-air source absent", None, None),
     ("Outside air restored at 86 F", bytes.fromhex("00 00 00 00 00 00 00 8C"), 86),
 )
+# The cruise vectors use the same RPM, AFR, baro and ethanol content.
+# The first phase uses the original boosted stimulus to catch calibration changes.
+ESTIMATOR_LOAD_PHASES = (
+    ("Boosted estimate", None, None, 921.30, 1208.11),
+    ("Cruise with manifold vacuum", 36.4, 11.14, 32.18, 10.23),
+    ("Cruise inputs at atmospheric MAP", 98.5, 11.14, 59.30, 18.86),
+    ("Pumping loss exceeds gross power", 36.4, 1.0, 0, 0),
+)
 SCENARIO_PHASE_COUNTS = {
     "status": len(STATUS_PHASES),
+    "estimator-load": len(ESTIMATOR_LOAD_PHASES),
     "transmission": len(TRANSMISSION_PHASES),
     "converter": len(CONVERTER_PHASES),
     "wheel-faults": len(WHEEL_FAULT_PHASES),
@@ -160,11 +174,11 @@ def input_schedule(stimulus_hz=10.0):
         (0x1E5, bytes.fromhex("40 FA 60 00 00 00 00 00")),
     ]
     holley_inputs = [
-        (0x1E005000, 6887, 0),    # Engine RPM
-        (0x1E021000, 12.2, 0),  # Gasoline-scale measured AFR
-        (0x1E045000, 845.8, 0),  # Fuel flow
-        (0x1E071000, 183.3336, 0),
-        (0x1E081000, 101.3529, 0),
+        (ENGINE_RPM_ID, 6887, 0),    # Engine RPM
+        (AVERAGE_AFR_ID, 12.2, 0),  # Gasoline-scale measured AFR
+        (FUEL_FLOW_ID, 845.8, 0),  # Fuel flow
+        (MAP_ID, 183.3336, 0),
+        (BARO_ID, 101.3529, 0),
         (FLEX_FUEL_ID, FLEX_FUEL_PERCENT, 23),
         (0x1E079000, 125, 0),    # Post-rotor MAT
         (PARK_ID, 0, 0),      # Park off
@@ -607,6 +621,23 @@ def gm_recovery_phases(checks):
     return phases
 
 
+def estimator_load_phases(checks):
+    torque, power = map(holley_key, POWER_OUTPUT_IDS)
+    cruise = {holley_key(can_id): holley_value(value) for can_id, value in (
+        (ENGINE_RPM_ID, 1670), (AVERAGE_AFR_ID, 13.41), (BARO_ID, 98.5), (FLEX_FUEL_ID, 79.22),
+    )}
+    phases = []
+    for label, map_kpa, fuel_flow, lbft, hp in ESTIMATOR_LOAD_PHASES:
+        inputs = {}
+        if map_kpa is not None:
+            inputs = {**cruise, holley_key(MAP_ID): holley_value(map_kpa),
+                      holley_key(FUEL_FLOW_ID): holley_value(fuel_flow)}
+        expected = {torque: (lbft, 0.10 if lbft > 0 else 0),
+                    power: (hp, 0.05 if hp > 0 else 0)}
+        phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
+    return phases
+
+
 def build_phases(scenario, checks, phase_seconds, stimulus_hz):
     if scenario == "status":
         source = holley_key(FLEX_FUEL_ID)
@@ -619,6 +650,8 @@ def build_phases(scenario, checks, phase_seconds, stimulus_hz):
                         for key, value in outputs.items()}
             phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
         return phases
+    if scenario == "estimator-load":
+        return estimator_load_phases(checks)
     if scenario == "transmission":
         return transmission_phases(checks, stimulus_hz)
     if scenario == "converter":

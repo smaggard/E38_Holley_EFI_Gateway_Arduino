@@ -737,7 +737,14 @@ void publishPowerEstimate(uint32_t now)
   // Subtract estimated Whipple drive power before converting crank HP to torque.
   const float pressureRatio = std::fmax(1.0f, manifoldPressure.value / barometricPressure.value);
   const float blowerHp = airflow * blowerCoefficient * (std::pow(pressureRatio, 0.286f) - 1.0f);
-  const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp);
+  // Approximate four-stroke gas exchange work as pressure difference × swept volume.
+  // Each cycle spans two crank revolutions, so divide work by 4π for torque.
+  constexpr float engineDisplacementM3 = 454.0f * 0.000016387064f;
+  constexpr float lbFtPerNewtonMeter = 0.73756215f;
+  constexpr float pumpingLbFtPerKpa = 1000.0f * engineDisplacementM3 * lbFtPerNewtonMeter / 12.5663706f;
+  const float manifoldVacuumKpa = std::fmax(0.0f, barometricPressure.value - manifoldPressure.value);
+  const float pumpingHp = (manifoldVacuumKpa * pumpingLbFtPerKpa) * engineRpm.value / 5252.0f;
+  const float engineHp = std::fmax(0.0f, airflow * hpPerLbMin - blowerHp - pumpingHp);
   const float engineTorque = engineHp * 5252.0f / engineRpm.value;
 
   if (!std::isfinite(airflow) || !std::isfinite(engineHp) || !std::isfinite(engineTorque))
