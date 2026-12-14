@@ -3,7 +3,7 @@
 namespace GatewayFirmware
 {
 // Bump this version before exporting a release binary.
-#define GATEWAY_FIRMWARE_VERSION "1.0.6"
+#define GATEWAY_FIRMWARE_VERSION "1.0.7"
 
 struct AppDescription
 {

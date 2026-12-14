@@ -328,6 +328,26 @@ needed samples, so the Pi does not need the original CSV. The test checks for
 changing outputs while fueled and changing negative torque with continuously
 published zero horsepower during fuel cut. A gap over 100 ms fails the test.
 
+### v1.0.7 Raspberry Pi validation
+
+The full Raspberry Pi regression suite passed with the low-speed rear-slip
+firmware. The rear-slip run verified output below 5 MPH, rear-wheel spin
+with the front wheels stopped, and readings above 100% at a crawl.
+
+| Scenario | Stimulus | Result |
+|---|---:|---|
+| `steady` | 10 Hz | PASS |
+| `steady` | 5 Hz | PASS |
+| `status` | 10 Hz | PASS |
+| `estimator-load` | 10 Hz | PASS |
+| `log-replay` | 10 Hz | PASS |
+| `steering-load` | 10 Hz | PASS |
+| `transmission` | 10 Hz | PASS |
+| `converter` | 10 Hz | PASS |
+| `wheel-faults` | 10 Hz | PASS |
+| `rear-slip` | 10 Hz | PASS |
+| `gm-recovery` | 10 Hz | PASS |
+
 ### v1.0.6 Raspberry Pi validation
 
 The Raspberry Pi Flask app passed all 11 runs of the full suite on the
@@ -356,7 +376,7 @@ tests change only the left rear sensor record. The dropout tests first stop
 the rear axle frame alone, then stop wheel frames from both axles while
 leaving other GM traffic active. The low-speed slip cases allow for pulse quantization in the 250 ms wheel window.
 Run them with `python3 gateway_can_bench.py --scenario rear-slip` on a gateway
-flashed with the low-speed rear-slip update.
+running v1.0.7 or the matching low-speed rear-slip test firmware.
 
 The tester checks the payload and receive rate of each of the 18 gateway
 outputs after a 1.25-second warm-up. Per-ID rate limits detect over- and
