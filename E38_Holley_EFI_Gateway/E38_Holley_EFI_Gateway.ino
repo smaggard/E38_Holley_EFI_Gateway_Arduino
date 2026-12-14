@@ -395,11 +395,15 @@ bool calculateWheelSpeed(WheelSpeedWindow &wheel, uint32_t now, float &mph)
 
 float calculateRearWheelSlip(float frontMph, float rearMph)
 {
-  constexpr float minimumReferenceMph = 5.0f;
-  if (frontMph < minimumReferenceMph)
+  if (rearMph <= frontMph)
     return 0.0f;
 
-  return std::fmax(0.0f, (rearMph - frontMph) / frontMph * 100.0f);
+  // With no front-wheel motion the usual ratio is undefined. Use 100%
+  // to report rear-wheel spin while the front axle is stopped.
+  if (frontMph == 0.0f)
+    return 100.0f;
+
+  return (rearMph - frontMph) / frontMph * 100.0f;
 }
 
 // Keep the original schedule phase and skip missed ticks rather than bursting.

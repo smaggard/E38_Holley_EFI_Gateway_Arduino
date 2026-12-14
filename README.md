@@ -162,11 +162,12 @@ Rear wheel slip is sent as a percentage on **CAN Serial 2, Input #5**
 (extended ID `0x1E212002`) at approximately 50 Hz. Use a numeric input with units
 `%`. The estimate is 100 × (rear axle average MPH − front axle average MPH) /
 front axle average MPH, with negative results reported as zero. Values above
-100% are possible. The gateway sends 0% below a 5 MPH front average or
-while wheel readings are incomplete. If neither GM axle sends a wheel-speed
-frame for 500 ms, the gateway stops publishing rear slip. When either axle
-starts reporting again, 0% resumes until all four readings are valid and the
-front average reaches 5 MPH.
+100% are possible. Slip is calculated at any positive front speed.
+With the front axle stopped, the gateway reports 100% if the rear axle is
+turning and 0% if both axles are stopped. Low-speed readings are limited by
+wheel pulse resolution in the 250 ms window. If neither GM axle sends a
+wheel-speed frame for 500 ms, publishing stops. When either axle resumes,
+0% is published until all four readings are valid.
 
 ## Holley airflow and crank power estimates
 
@@ -304,7 +305,7 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
 | `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
-| `rear-slip` | Continuous 0% at a stop, below the 5 MPH front reference threshold, at equal speeds, or with slower rear wheels. Positive slip with faster rear wheels above the threshold. |
+| `rear-slip` | Continuous output when stopped, when the rear spins with the front stopped, above 100% at a crawl, on both sides of 5 MPH, and with equal or slower rear speeds. |
 | `steering-load` | Steering rate, pump flow versus RPM, invalid and missing steering, and unchanged boosted outputs |
 | `gm-recovery` | Outside-air expiry and recovery at a new temperature without a burst of frames. Other outputs remain active. |
 
@@ -353,9 +354,9 @@ negative torque with repeated 0 hp frames during fuel cut.
 Each GM wheel frame carries both sensors on one axle. The invalid and reset
 tests change only the left rear sensor record. The dropout tests first stop
 the rear axle frame alone, then stop wheel frames from both axles while
-leaving other GM traffic active. The rear-slip threshold test brackets 5 MPH with 4.4
-and 5.6 MPH because pulse quantization in the 250 ms window makes an exact
-5 MPH reference unreliable on the Pi bench.
+leaving other GM traffic active. The low-speed slip cases allow for pulse quantization in the 250 ms wheel window.
+Run them with `python3 gateway_can_bench.py --scenario rear-slip` on a gateway
+flashed with the low-speed rear-slip update.
 
 The tester checks the payload and receive rate of each of the 18 gateway
 outputs after a 1.25-second warm-up. Per-ID rate limits detect over- and

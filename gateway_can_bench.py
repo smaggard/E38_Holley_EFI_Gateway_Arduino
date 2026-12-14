@@ -124,8 +124,10 @@ SLIP_PHASES = (
     ("Rear slower", 30, 27, 0, 0.01),
     ("Rear faster", 30, 33, 10, 7),
     ("Stopped", 0, 0, 0, 0.01),
-    ("Front below minimum reference", 4.4, 8.4, 0, 0.01),
-    ("Front above minimum reference", 5.6, 8.4, 50, 35),
+    ("Front stopped, rear spinning", 0, 8.4, 100, 0.01),
+    ("Front creeping, slip above 100%", 2.2, 6.6, 200, 80),
+    ("Rear faster with front below 5 MPH", 4.4, 8.4, 90.91, 35),
+    ("Rear faster with front above 5 MPH", 5.6, 8.4, 50, 35),
 )
 AIR_PHASES = (
     ("Outside air at 68 F", bytes.fromhex("00 00 00 00 00 00 00 78"), 68),
