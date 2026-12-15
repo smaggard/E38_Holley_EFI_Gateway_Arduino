@@ -15,7 +15,6 @@ from gateway_can_bench import (
     CAN_FRAME,
     CAN_EFF_FLAG,
     CAN_ID_MASK,
-    CAN_RTR_OR_ERR,
     FRONT_COUNTS_PER_MILE,
     FRONT_WHEEL_ID,
     FUEL_FLOW_ID,
@@ -38,7 +37,8 @@ def configure_mpg_receiver(holley):
     sol_can_raw = getattr(socket, "SOL_CAN_RAW", 101)
     can_raw_filter = getattr(socket, "CAN_RAW_FILTER", 1)
     can_id = ROLLING_MPG_ID | CAN_EFF_FLAG
-    mask = CAN_ID_MASK | CAN_EFF_FLAG | CAN_RTR_OR_ERR
+    # CAN_ERR_FLAG in a SocketCAN mask selects the error-frame receive list.
+    mask = CAN_ID_MASK | CAN_EFF_FLAG | getattr(socket, "CAN_RTR_FLAG", 0x40000000)
     holley.setsockopt(sol_can_raw, can_raw_filter, struct.pack("=II", can_id, mask))
 
 
