@@ -41,6 +41,7 @@ enum DashboardPowerReading
   DashboardRearWheelSlip,
   DashboardInstantMpg,
   DashboardRollingMpg,
+  DashboardRollingMpgOutput,
   DashboardReadingCount
 };
 
@@ -192,7 +193,8 @@ const labels=[
  ['Right rear wheel','mph','0x0C1 → 0x1E20E002'],
  ['Rear wheel slip','%','0x1E212002'],
  ['Instant MPG','mpg','0x1E041000'],
- ['Rolling 10-mile MPG','mpg','']];
+ ['Rolling 10-mile MPG','mpg',''],
+ ['Rolling MPG sent to Holley','mpg','0x1E216002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -201,10 +203,10 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i===11||i===12||(i>=23&&i<28))result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12||(i>=23&&i<28)||i===30)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  const telemetry=i===9||(i>=13&&i<23)||i===28;
- const freshnessLimit=i===21?1500:i===28?1000:i===29?3000:i>=13?500:3000;
+ const freshnessLimit=i===21?1500:i===28?1000:i>=29?3000:i>=13?500:3000;
  if(telemetry){
   if(r.result!==0)value='—';
   if(r.result===1)result='Unexpected frame length';
@@ -241,7 +243,7 @@ async function refresh(){
   document.getElementById('powerStaleEvents').textContent='Stale input events since boot · '+
    powerInputNames.map((name,i)=>name+' '+s.powerStaleEvents[i]).join(' · ');
   document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
-  document.getElementById('fuelEconomy').innerHTML=s.readings.slice(28,30).map((r,i)=>row(r,i+28)).join('');
+  document.getElementById('fuelEconomy').innerHTML=s.readings.slice(28).map((r,i)=>row(r,i+28)).join('');
   document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+

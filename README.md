@@ -178,6 +178,8 @@ flow. It includes idle fuel and uses the available distance until the
 10-mile window fills. Distance and fuel are accumulated only when both
 front speeds and fuel flow are valid. The gateway saves changes to flash
 about once a minute and restores the last saved window on startup.
+A valid average is sent once per second to Holley CAN Serial 2, Input #6
+(`0x1E216002`), as a 4-byte big-endian float in MPG.
 
 ## Holley airflow and crank power estimates
 
@@ -340,23 +342,24 @@ published zero horsepower during fuel cut. A gap over 100 ms fails the test.
 
 ### Rolling MPG and power-cycle test
 
-Flash firmware with the rolling MPG diagnostics and connect the Pi to the
-gateway dashboard Wi-Fi. On the isolated SocketCAN bench, run:
+Flash firmware with rolling MPG CAN output, then run the test on the
+isolated SocketCAN bench:
 
 ```bash
 python3 gateway_mpg_bench.py
 ```
 
-The test uses `can0` for GM, `can1` for Holley, and the dashboard at
-`http://192.168.4.1` by default. Use `--gm`, `--holley`, or `--dashboard`
-to override them. The synthetic wheel signal runs at 240 MPH to cover
-more than 20 simulated miles in about five minutes. The test checks a full
-10-mile window at 30 MPG, a mixed window at 20 MPG, and a full window at
-15 MPG after the older segment has rolled out. It then waits for the
-flash checkpoint. Disconnect and reconnect gateway power when prompted,
-rejoin its Wi-Fi if needed, and press Enter. The test checks that the
-firmware restored the same distance, fuel volume, and MPG before any
-further CAN stimulus.
+The Pi sends GM traffic on `can0` and Holley traffic on `can1` by default.
+Use `--gm` or `--holley` to override them. The test reads the rolling
+MPG frames directly on CAN.
+
+The test checks 30, 20, and 15 MPG as older fuel history rolls out of the
+10-mile window. It waits 65 seconds for the periodic flash save, then asks
+you to turn the gateway off and checks that the rolling MPG frames stop.
+Keep the Pi powered. At the second prompt, turn the gateway back on.
+The test checks that the saved average returns before it sends any more
+wheel or fuel messages.
+
 
 ### v1.0.7 Raspberry Pi validation
 

@@ -51,6 +51,7 @@ constexpr unsigned long HolleyRightFrontSpeed = 0x1E206002UL; // CAN Serial 2, I
 constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, Input #3
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
+constexpr unsigned long HolleyRollingMpg = 0x1E216002UL;    // CAN Serial 2, Input #6, mpg
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
@@ -215,7 +216,8 @@ HolleyOutput holleyOutputs[] = {
   {HolleyRightFrontSpeed, DashboardRightFrontSpeed},
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
   {HolleyRightRearSpeed, DashboardRightRearSpeed},
-  {HolleyRearWheelSlip, DashboardRearWheelSlip}
+  {HolleyRearWheelSlip, DashboardRearWheelSlip},
+  {HolleyRollingMpg, DashboardRollingMpgOutput}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -830,6 +832,10 @@ void updateRollingMpg(uint32_t now)
   const bool valid = mpg > 0.0f && std::isfinite(mpg);
   recordParameter(DashboardRollingMpg, valid ? mpg : 0.0f, nullptr, 0,
                   valid ? DashboardSampleOk : DashboardNoSamples);
+  if (valid)
+    queueHolleyFloat(HolleyRollingMpg, mpg);
+  else
+    discardHolleyOutput(HolleyRollingMpg);
 
   portENTER_CRITICAL(&rollingMpgLock);
   const bool saved = rollingMpgRevision == rollingMpgSavedRevision;

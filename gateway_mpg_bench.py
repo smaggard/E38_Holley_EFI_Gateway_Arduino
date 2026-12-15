@@ -5,13 +5,17 @@ import argparse
 import json
 import math
 import socket
+import struct
 import sys
 import time
-from urllib.request import ProxyHandler, build_opener
 
 from gateway_can_bench import (
     AF_CAN,
     CAN_RAW,
+    CAN_FRAME,
+    CAN_EFF_FLAG,
+    CAN_ID_MASK,
+    CAN_RTR_OR_ERR,
     FRONT_COUNTS_PER_MILE,
     FRONT_WHEEL_ID,
     FUEL_FLOW_ID,
@@ -26,31 +30,38 @@ SIMULATED_MPH = 240.0
 POUNDS_PER_GALLON = 0.750 * 8.3454
 WHEEL_PERIOD = 0.010
 STATUS_INTERVAL = 1.25
+ROLLING_MPG_ID = 0x1E216002
+FLASH_SETTLE_SECONDS = 65.0
 
 
-def read_status(opener, url):
-    with opener.open(url, timeout=2) as response:
-        status = json.load(response)
-    try:
-        mpg = status["rollingMpg"]
-        for key in ("miles", "gallons", "mpg", "saves", "saved", "restored"):
-            mpg[key]
-        return mpg if status["ready"] else None
-    except KeyError as error:
-        raise RuntimeError("Flash firmware with rolling MPG diagnostics before running this test.") from error
+def configure_mpg_receiver(holley):
+    sol_can_raw = getattr(socket, "SOL_CAN_RAW", 101)
+    can_raw_filter = getattr(socket, "CAN_RAW_FILTER", 1)
+    can_id = ROLLING_MPG_ID | CAN_EFF_FLAG
+    mask = CAN_ID_MASK | CAN_EFF_FLAG | CAN_RTR_OR_ERR
+    holley.setsockopt(sol_can_raw, can_raw_filter, struct.pack("=II", can_id, mask))
 
 
-def wait_for_status(opener, url, predicate, timeout, description):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def read_mpg(holley, timeout):
+    # Discard frames buffered during the previous drive or power transition.
+    holley.setblocking(False)
+    while True:
         try:
-            mpg = read_status(opener, url)
-        except OSError:
-            mpg = None
-        if mpg is not None and predicate(mpg):
-            return mpg
-        time.sleep(STATUS_INTERVAL)
-    raise RuntimeError(f"Timed out waiting for {description}.")
+            holley.recv(CAN_FRAME.size)
+        except BlockingIOError:
+            break
+    holley.settimeout(timeout)
+    try:
+        frame = holley.recv(CAN_FRAME.size)
+    except TimeoutError:
+        return None
+    can_id, length, payload = CAN_FRAME.unpack(frame)
+    if can_id != (ROLLING_MPG_ID | CAN_EFF_FLAG) or length != 4:
+        raise RuntimeError("Unexpected rolling MPG CAN frame.")
+    mpg = struct.unpack(">f", payload[:4])[0]
+    if not math.isfinite(mpg) or mpg <= 0:
+        raise RuntimeError(f"Invalid rolling MPG value: {mpg}")
+    return mpg
 
 
 def drive(gm, holley, miles, mpg):
@@ -80,26 +91,27 @@ def drive(gm, holley, miles, mpg):
         tick += 1
 
 
-def check_window(mpg, expected):
-    miles, gallons = mpg["miles"], mpg["gallons"]
-    if not math.isclose(miles, 10.0, abs_tol=0.02) or gallons <= 0.0:
-        raise RuntimeError(f"Expected a full 10-mile window with fuel used, got {miles:.3f} mi and {gallons:.6f} gal.")
-    measured = mpg["mpg"]
-    if measured is None or not math.isclose(measured, miles / gallons, abs_tol=0.002):
-        raise RuntimeError("Dashboard MPG differs from the rolling distance and fuel totals.")
+def check_window(holley, expected):
+    measured = read_mpg(holley, 4.0)
+    if measured is None:
+        raise RuntimeError("No rolling MPG received on Holley CAN ID 0x1E216002.")
     if not math.isclose(measured, expected, rel_tol=0.03):
         raise RuntimeError(f"Expected {expected:.2f} MPG, got {measured:.2f} MPG.")
-    print(f"PASS {miles:.3f} mi / {gallons:.6f} gal = {measured:.2f} MPG (expected {expected:.2f})",
-          flush=True)
+    print(f"PASS received {measured:.2f} MPG (expected {expected:.2f})", flush=True)
+    return measured
 
 
-def run(args, opener):
-    url = args.dashboard.rstrip("/") + "/api/status"
-    wait_for_status(opener, url, lambda _: True, 15, "the gateway dashboard")
+def run(args):
     with socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as gm, \
          socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as holley:
         gm.bind((args.gm,))
         holley.bind((args.holley,))
+        configure_mpg_receiver(holley)
+        print("Checking rolling MPG replies on Holley CAN", flush=True)
+        drive(gm, holley, 0.3, 30.0)
+        if read_mpg(holley, 4.0) is None:
+            raise RuntimeError("No rolling MPG frames. Check the test firmware and CAN wiring.")
+        time.sleep(STATUS_INTERVAL)
         for miles, stimulus_mpg, expected, label in (
             (10.4, 30.0, 30.0, "Fill the 10-mile window"),
             (5.0, 15.0, 20.0, "Mix five miles at each fuel rate"),
@@ -108,36 +120,35 @@ def run(args, opener):
             print(f"{label} ({miles:g} synthetic miles at {stimulus_mpg:g} MPG)", flush=True)
             drive(gm, holley, miles, stimulus_mpg)
             time.sleep(STATUS_INTERVAL)
-            status = wait_for_status(opener, url, lambda _: True, 10, "the MPG calculation")
-            check_window(status, expected)
+            check_window(holley, expected)
 
-    print("Waiting for the final MPG checkpoint in flash (up to 75 seconds).", flush=True)
-    saved = wait_for_status(opener, url, lambda s: s["saved"] and s["saves"] > 0, 75, "a saved window")
-    check_window(saved, 15.0)
-    input("Turn gateway power off and back on, reconnect the Pi to its Wi-Fi, then press Enter. ")
-    restored = wait_for_status(
-        opener, url, lambda s: s["restored"] and s["saves"] == 0, 90,
-        "the restored window after reboot",
-    )
-    for key in ("miles", "gallons", "mpg"):
-        if not math.isclose(restored[key], saved[key], rel_tol=0, abs_tol=0.000002):
-            raise RuntimeError(f"Restored {key} differs from the checkpoint: {saved[key]} → {restored[key]}")
-    check_window(restored, 15.0)
-    print("PASS rolling MPG restored from flash after power cycle", flush=True)
+        print("Waiting 65 seconds for a flash checkpoint. Keep the gateway powered.", flush=True)
+        time.sleep(FLASH_SETTLE_SECONDS)
+        saved = check_window(holley, 15.0)
+
+        input("Turn the gateway off, then press Enter while it is still off. ")
+        if read_mpg(holley, 3.0) is not None:
+            raise RuntimeError("Rolling MPG was still transmitting with the gateway expected to be off.")
+        input("Turn the gateway back on, then press Enter. ")
+        restored = read_mpg(holley, 20.0)
+        if restored is None:
+            raise RuntimeError("No rolling MPG received after power returned.")
+        if not math.isclose(restored, saved, rel_tol=0, abs_tol=0.02):
+            raise RuntimeError(f"Expected saved {saved:.2f} MPG after reboot, got {restored:.2f} MPG.")
+        print(f"PASS restored {restored:.2f} MPG on Holley CAN before any new stimulus", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
-    parser.add_argument("--dashboard", default="http://192.168.4.1", help="gateway dashboard base URL")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         parser.error("this test opens Linux SocketCAN interfaces")
     if args.gm == args.holley:
         parser.error("GM and Holley must use separate interfaces")
     try:
-        run(args, build_opener(ProxyHandler({})))
+        run(args)
     except (OSError, RuntimeError, ValueError, EOFError) as error:
         print(f"FAIL rolling MPG bench: {error}", file=sys.stderr)
         return 1
