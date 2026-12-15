@@ -172,12 +172,12 @@ wheel-speed frame for 500 ms, publishing stops. When either axle resumes,
 ## Rolling fuel economy
 
 The gateway dashboard shows Holley **Fuel Economy** (instant MPG) alongside
-a rolling average over the last 10 miles. The average divides distance
-from the front wheel speeds by fuel volume calculated from Holley fuel
-flow. It includes idle fuel and uses the available distance until the
-10-mile window fills. Distance and fuel are accumulated only when both
-front speeds and fuel flow are valid. The gateway saves changes to flash
-about once a minute and restores the last saved window on startup.
+a rolling average over up to 300 miles. The average divides distance from
+the front wheel speeds by fuel volume calculated from Holley fuel flow.
+It includes idle fuel and starts after five miles of valid distance and
+fuel data. The window grows to 300 miles, then uses the latest 300 miles.
+The gateway saves changes to flash about once a minute. It imports the
+saved 10-mile history when upgrading from v1.0.8.
 A valid average is sent once per second to Holley CAN Serial 2, Input #6
 (`0x1E216002`), as a 4-byte big-endian float in MPG.
 
@@ -354,7 +354,9 @@ Use `--gm` or `--holley` to override them. The test reads the rolling
 MPG frames directly on CAN.
 
 The test checks 30, 20, and 15 MPG as older fuel history rolls out of the
-10-mile window. It waits 65 seconds for the periodic flash save, then asks
+300-mile window. It takes about 16 minutes plus the manual power cycle.
+For a gateway with empty MPG history, add `--fresh-history` to verify that
+the first CAN output appears after five miles. It waits 65 seconds for the periodic flash save, then asks
 you to turn the gateway off and checks that the rolling MPG frames stop.
 Keep the Pi powered. At the second prompt, turn the gateway back on.
 The test checks that the saved average returns before it sends any more

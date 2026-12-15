@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the gateway's rolling MPG and flash restore on an isolated Pi bench."""
+"""Verify the 300-mile MPG, warm-up and flash restore on an isolated Pi bench."""
 
 import argparse
 import json
@@ -25,7 +25,7 @@ from gateway_can_bench import (
     wheel_packet,
 )
 
-SIMULATED_MPH = 240.0
+SIMULATED_MPH = 2400.0
 POUNDS_PER_GALLON = 0.750 * 8.3454
 WHEEL_PERIOD = 0.010
 STATUS_INTERVAL = 1.25
@@ -71,6 +71,7 @@ def drive(gm, holley, miles, mpg):
     fuel_frame = frame_bytes(FUEL_FLOW_ID, holley_value(flow), extended=True)
     start = time.monotonic()
     tick = 0
+    previous_elapsed = 0.0
     while tick * WHEEL_PERIOD < duration:
         due = start + tick * WHEEL_PERIOD
         delay = due - time.monotonic()
@@ -79,6 +80,9 @@ def drive(gm, holley, miles, mpg):
         elapsed = time.monotonic() - start
         if elapsed >= duration:
             break
+        if (elapsed - previous_elapsed) * SIMULATED_MPH * FRONT_COUNTS_PER_MILE / 3600 >= 1023:
+            raise RuntimeError("Pi wheel-frame timing gap would wrap the simulated pulse counter.")
+        previous_elapsed = elapsed
         # Skip missed scheduler ticks and let the cumulative pulse count catch up.
         tick = max(tick, int(elapsed / WHEEL_PERIOD))
         for can_id, counts_per_mile in (
@@ -108,14 +112,21 @@ def run(args):
         holley.bind((args.holley,))
         configure_mpg_receiver(holley)
         print("Checking rolling MPG replies on Holley CAN", flush=True)
-        drive(gm, holley, 0.3, 30.0)
-        if read_mpg(holley, 4.0) is None:
-            raise RuntimeError("No rolling MPG frames. Check the test firmware and CAN wiring.")
+        drive(gm, holley, 3.0, 30.0)
+        if args.fresh_history and read_mpg(holley, 3.0) is not None:
+            raise RuntimeError("Rolling MPG appeared before five miles on an empty history.")
+        time.sleep(STATUS_INTERVAL)
+        drive(gm, holley, 2.8, 30.0)
+        if args.fresh_history:
+            check_window(holley, 30.0)
+            print("PASS rolling MPG became available after five miles", flush=True)
+        elif read_mpg(holley, 4.0) is None:
+            raise RuntimeError("No rolling MPG frames after five miles. Check the test firmware and CAN wiring.")
         time.sleep(STATUS_INTERVAL)
         for miles, stimulus_mpg, expected, label in (
-            (10.4, 30.0, 30.0, "Fill the 10-mile window"),
-            (5.0, 15.0, 20.0, "Mix five miles at each fuel rate"),
-            (5.4, 15.0, 15.0, "Replace the older fuel history"),
+            (302.0, 30.0, 30.0, "Fill the 300-mile window"),
+            (150.0, 15.0, 20.0, "Mix 150 miles at each fuel rate"),
+            (152.0, 15.0, 15.0, "Replace the older fuel history"),
         ):
             print(f"{label} ({miles:g} synthetic miles at {stimulus_mpg:g} MPG)", flush=True)
             drive(gm, holley, miles, stimulus_mpg)
@@ -142,6 +153,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
+    parser.add_argument("--fresh-history", action="store_true",
+                        help="verify the five-mile threshold on a gateway with empty MPG history")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         parser.error("this test opens Linux SocketCAN interfaces")

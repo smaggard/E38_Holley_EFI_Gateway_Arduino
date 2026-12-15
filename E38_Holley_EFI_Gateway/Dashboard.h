@@ -145,8 +145,8 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Status</th></tr></thead>
 <tbody id="fuelEconomy"></tbody></table></div>
-<p>The rolling average uses up to 10 miles of front-wheel distance and fuel used, including fuel at idle.
-The gateway saves new data about once a minute and restores it at startup.</p>
+<p>The rolling average starts after 5 miles and uses up to the latest 300 miles of front-wheel distance
+and fuel used, including fuel at idle. The gateway saves new data about once a minute and restores it at startup.</p>
 <h2>Holley telemetry inputs</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
@@ -193,7 +193,7 @@ const labels=[
  ['Right rear wheel','mph','0x0C1 → 0x1E20E002'],
  ['Rear wheel slip','%','0x1E212002'],
  ['Instant MPG','mpg','0x1E041000'],
- ['Rolling 10-mile MPG','mpg',''],
+ ['Rolling 300-mile MPG','mpg',''],
  ['Rolling MPG sent to Holley','mpg','0x1E216002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
@@ -218,7 +218,7 @@ function row(r,i){
  }
  if(i===28&&r.age>freshnessLimit)value='—';
  if(i===29){
-  result=r.result===0?'Calculated':'Waiting for distance and fuel';
+  result=r.result===0?'Calculated':'Waiting for 5 miles and fuel use';
   if(r.result!==0)value='—';
  }
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+

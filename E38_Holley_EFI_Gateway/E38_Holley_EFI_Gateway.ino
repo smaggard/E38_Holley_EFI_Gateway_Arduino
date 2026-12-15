@@ -462,9 +462,11 @@ void restoreRollingMpg()
   RollingFuelEconomy saved;
   if (settings.begin(RollingMpgNamespace, true) &&
       settings.getBytesLength(RollingMpgKey) == sizeof(saved) &&
-      settings.getBytes(RollingMpgKey, &saved, sizeof(saved)) == sizeof(saved) && saved.valid())
+      settings.getBytes(RollingMpgKey, &saved, sizeof(saved)) == sizeof(saved) &&
+      rollingFuelEconomy.restore(saved))
   {
-    rollingFuelEconomy = saved;
+    if (saved.format != RollingFuelEconomy::Format)
+      ++rollingMpgRevision;
     rollingMpgRestored = true;
   }
 }
@@ -829,7 +831,7 @@ void updateRollingMpg(uint32_t now)
   double miles, gallons;
   rollingFuelEconomy.totals(miles, gallons);
   const float mpg = gallons > 0.0 ? miles / gallons : 0.0f;
-  const bool valid = mpg > 0.0f && std::isfinite(mpg);
+  const bool valid = miles >= RollingFuelEconomy::MinimumMiles && mpg > 0.0f && std::isfinite(mpg);
   recordParameter(DashboardRollingMpg, valid ? mpg : 0.0f, nullptr, 0,
                   valid ? DashboardSampleOk : DashboardNoSamples);
   if (valid)
