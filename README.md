@@ -361,6 +361,22 @@ The test checks that the saved average returns before it sends any more
 wheel or fuel messages.
 
 
+### v1.0.8 rolling MPG validation
+
+The rolling 10-mile MPG test passed on the Raspberry Pi using Holley CAN
+Serial 2, Input #6 (`0x1E216002`).
+
+| Bench step | Expected MPG | Received MPG | Result |
+|---|---:|---:|---|
+| Fill the window at 30 MPG | 30.00 | 30.00 | PASS |
+| Mix five miles at each fuel rate | 20.00 | 20.02 | PASS |
+| Replace the older fuel history | 15.00 | 15.00 | PASS |
+| Wait for the flash save | 15.00 | 15.00 | PASS |
+| Power-cycle restore | 15.00 | 15.00 | PASS |
+
+After the gateway was powered back on, it sent the saved 15.00 MPG on
+Holley CAN before the Pi sent any new wheel-speed or fuel-flow frames.
+
 ### v1.0.7 Raspberry Pi validation
 
 The full Raspberry Pi regression suite passed with the low-speed rear-slip
