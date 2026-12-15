@@ -169,6 +169,16 @@ wheel pulse resolution in the 250 ms window. If neither GM axle sends a
 wheel-speed frame for 500 ms, publishing stops. When either axle resumes,
 0% is published until all four readings are valid.
 
+## Rolling fuel economy
+
+The gateway dashboard shows Holley **Fuel Economy** (instant MPG) alongside
+a rolling average over the last 10 miles. The average divides distance
+from the front wheel speeds by fuel volume calculated from Holley fuel
+flow. It includes idle fuel and uses the available distance until the
+10-mile window fills. Distance and fuel are accumulated only when both
+front speeds and fuel flow are valid. The gateway saves changes to flash
+about once a minute and restores the last saved window on startup.
+
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,
@@ -327,6 +337,26 @@ the gateway's CAN output at approximately 50 Hz. The fixture contains the
 needed samples, so the Pi does not need the original CSV. The test checks for
 changing outputs while fueled and changing negative torque with continuously
 published zero horsepower during fuel cut. A gap over 100 ms fails the test.
+
+### Rolling MPG and power-cycle test
+
+Flash firmware with the rolling MPG diagnostics and connect the Pi to the
+gateway dashboard Wi-Fi. On the isolated SocketCAN bench, run:
+
+```bash
+python3 gateway_mpg_bench.py
+```
+
+The test uses `can0` for GM, `can1` for Holley, and the dashboard at
+`http://192.168.4.1` by default. Use `--gm`, `--holley`, or `--dashboard`
+to override them. The synthetic wheel signal runs at 240 MPH to cover
+more than 20 simulated miles in about five minutes. The test checks a full
+10-mile window at 30 MPG, a mixed window at 20 MPG, and a full window at
+15 MPG after the older segment has rolled out. It then waits for the
+flash checkpoint. Disconnect and reconnect gateway power when prompted,
+rejoin its Wi-Fi if needed, and press Enter. The test checks that the
+firmware restored the same distance, fuel volume, and MPG before any
+further CAN stimulus.
 
 ### v1.0.7 Raspberry Pi validation
 

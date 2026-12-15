@@ -39,6 +39,8 @@ enum DashboardPowerReading
   DashboardLeftRearSpeed,
   DashboardRightRearSpeed,
   DashboardRearWheelSlip,
+  DashboardInstantMpg,
+  DashboardRollingMpg,
   DashboardReadingCount
 };
 
@@ -47,7 +49,8 @@ enum DashboardSampleResult
   DashboardSampleOk,
   DashboardBadLength,
   DashboardBadStatus,
-  DashboardBadValue
+  DashboardBadValue,
+  DashboardNoSamples
 };
 
 enum class PowerPublicationState : byte
@@ -56,6 +59,15 @@ enum class PowerPublicationState : byte
 };
 constexpr unsigned PowerInputCount = static_cast<unsigned>(PowerPublicationState::ZeroInput) - 1;
 
+struct RollingMpgStatus
+{
+  double miles = 0;
+  double gallons = 0;
+  uint32_t saves = 0;
+  bool saved = false;
+  bool restored = false;
+};
+
 // The CAN loop writes readings. The HTTP task serves a snapshot under dashboardLock.
 struct DashboardState
 {
@@ -63,6 +75,7 @@ struct DashboardState
   bool ready = false;
   PowerPublicationState powerPublication = PowerPublicationState::Waiting;
   uint32_t powerStaleEvents[PowerInputCount] = {};
+  RollingMpgStatus rollingMpg;
   uint32_t can2Ok = 0;
   uint32_t can2Pending = 0;
   uint32_t can2NoBuffer = 0;
@@ -127,6 +140,12 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
 <th>Bytes</th><th>Age</th><th>Updates</th><th>Latest result</th></tr></thead>
 <tbody id="estimates"></tbody></table></div>
+<h2>Fuel economy</h2>
+<div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
+<th>Bytes</th><th>Age</th><th>Updates</th><th>Status</th></tr></thead>
+<tbody id="fuelEconomy"></tbody></table></div>
+<p>The rolling average uses up to 10 miles of front-wheel distance and fuel used, including fuel at idle.
+The gateway saves new data about once a minute and restores it at startup.</p>
 <h2>Holley telemetry inputs</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
@@ -171,7 +190,9 @@ const labels=[
  ['Right front wheel','mph','0x0C5 → 0x1E206002'],
  ['Left rear wheel','mph','0x0C1 → 0x1E20A002'],
  ['Right rear wheel','mph','0x0C1 → 0x1E20E002'],
- ['Rear wheel slip','%','0x1E212002']];
+ ['Rear wheel slip','%','0x1E212002'],
+ ['Instant MPG','mpg','0x1E041000'],
+ ['Rolling 10-mile MPG','mpg','']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -180,10 +201,10 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i===11||i===12||i>=23)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12||(i>=23&&i<28))result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
- const telemetry=i===9||(i>=13&&i<23);
- const freshnessLimit=i===21?1500:i>=13?500:3000;
+ const telemetry=i===9||(i>=13&&i<23)||i===28;
+ const freshnessLimit=i===21?1500:i===28?1000:i===29?3000:i>=13?500:3000;
  if(telemetry){
   if(r.result!==0)value='—';
   if(r.result===1)result='Unexpected frame length';
@@ -192,6 +213,11 @@ function row(r,i){
   else if(i>=13&&r.age>freshnessLimit)result='Stale';
   else if([13,15,16,17].includes(i)&&r.value===0)result='Waiting for nonzero value';
   else result=r.data.length===8?'Valid (status '+r.data[7]+')':'Valid';
+ }
+ if(i===28&&r.age>freshnessLimit)value='—';
+ if(i===29){
+  result=r.result===0?'Calculated':'Waiting for distance and fuel';
+  if(r.result!==0)value='—';
  }
  return '<tr><td>'+label+'</td><td>'+value+'</td><td><code>'+ids+'</code></td><td><code>'+bytes+
  '</code></td><td class="'+(r.age>freshnessLimit?'stale':'fresh')+'">'+(seen?(r.age/1000).toFixed(1)+' s':'—')+
@@ -204,7 +230,7 @@ async function refresh(){
   const s=await response.json();
   document.getElementById('connection').textContent=s.ready?'Connected · Gateway running':'Connected · CAN initialization failed';
   document.getElementById('gm').innerHTML=s.readings.slice(0,6).map((r,i)=>row(r,i)).join('')+
-   s.readings.slice(23).map((r,i)=>row(r,i+23)).join('');
+   s.readings.slice(23,28).map((r,i)=>row(r,i+23)).join('');
   document.getElementById('holley').innerHTML=s.readings.slice(6,9).map((r,i)=>row(r,i+6)).join('');
   const publicationStates=['Waiting for publisher','Blocked by RPM','Blocked by average AFR',
    'Blocked by fuel flow','Blocked by MAP','Blocked by barometric pressure','Blocked by ethanol %',
@@ -215,6 +241,7 @@ async function refresh(){
   document.getElementById('powerStaleEvents').textContent='Stale input events since boot · '+
    powerInputNames.map((name,i)=>name+' '+s.powerStaleEvents[i]).join(' · ');
   document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
+  document.getElementById('fuelEconomy').innerHTML=s.readings.slice(28,30).map((r,i)=>row(r,i+28)).join('');
   document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+
@@ -258,6 +285,18 @@ void serveDashboardStatus()
   json += ",\"errors\":" + String(snapshot.errors);
   json += ",\"can1Failures\":" + String(snapshot.can1Failures);
   json += ",\"missed\":" + String(snapshot.can1Missed);
+  const auto &mpg = snapshot.rollingMpg;
+  json += ",\"rollingMpg\":{\"miles\":" + String(mpg.miles, 6);
+  json += ",\"gallons\":" + String(mpg.gallons, 6);
+  const auto &reading = snapshot.readings[DashboardRollingMpg];
+  json += ",\"mpg\":";
+  if (reading.count && reading.result == DashboardSampleOk)
+    json += String(reading.value, 4);
+  else
+    json += "null";
+  json += ",\"saves\":" + String(mpg.saves);
+  json += mpg.saved ? ",\"saved\":true" : ",\"saved\":false";
+  json += mpg.restored ? ",\"restored\":true}" : ",\"restored\":false}";
   json += ",\"readings\":[";
   for (unsigned i = 0; i < DashboardReadingCount; ++i)
   {

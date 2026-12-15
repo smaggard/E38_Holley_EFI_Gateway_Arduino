@@ -1,10 +1,12 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <Preferences.h>
 #include <driver/twai.h>
 #include <mcp_can.h>
 #include <cmath>
 #include <cstring>
 #include "Dashboard.h"
+#include "RollingFuelEconomy.h"
 
 // Raspberry Pi can0 -> CAN1 (GM), can1 -> CAN2 (Holley).
 constexpr gpio_num_t Can1Rx = GPIO_NUM_6;
@@ -52,6 +54,7 @@ constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Inp
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
+constexpr unsigned long HolleyFuelEconomy = 0x1E041000UL;
 constexpr unsigned long HolleyFuelFlow = 0x1E045000UL;
 constexpr unsigned long HolleyMap = 0x1E071000UL;
 constexpr unsigned long HolleyMat = 0x1E079000UL;
@@ -89,6 +92,8 @@ struct CanSample
 };
 
 CanSample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+CanSample fuelEconomy;
+constexpr float GasolineSpecificGravity = 0.750f;
 CanSample converterSlip, converterPressure, transmissionTemperature, holleyGearSample;
 CanSample inputShaftSpeed;
 CanSample gmAcIndicator, gmAcHighSideKpa;
@@ -111,6 +116,7 @@ struct HolleyTelemetryChannel
 constexpr HolleyTelemetryChannel holleyTelemetry[] = {
   {HolleyRpm, DashboardRpm, &engineRpm, PowerPublicationState::Rpm, 0, 20000},
   {HolleyAfrAverage, DashboardAfr, &averageAfr, PowerPublicationState::Afr, 2, 20},
+  {HolleyFuelEconomy, DashboardInstantMpg, &fuelEconomy, PowerPublicationState::Waiting, 0, 99999},
   {HolleyFuelFlow, DashboardFuelFlow, &fuelFlow, PowerPublicationState::FuelFlow, 0, 2000},
   {HolleyMap, DashboardMap, &manifoldPressure, PowerPublicationState::Map, 0, 999},
   {HolleyBaro, DashboardBaro, &barometricPressure, PowerPublicationState::Baro, 0, 110},
@@ -127,7 +133,7 @@ constexpr HolleyTelemetryChannel holleyTelemetry[] = {
 // The MCP2515 shares each mask across a bank. Keep the sender serial open
 // and minimize extra matches against the HP/Dominator V6 message list.
 constexpr unsigned long holleyFilterIds[] = {
-  HolleyRpm & HolleyRxBank0Mask,                  // RPM, AFR, fuel flow, Baro
+  HolleyRpm & HolleyRxBank0Mask,                  // RPM, AFR, fuel economy, fuel flow, Baro
   HolleyGear & HolleyRxBank0Mask,                 // Gear and transmission temperature
   HolleyMap & HolleyRxBank1Mask,                  // MAP and MAT
   HolleyFlexFuel & HolleyRxBank1Mask,             // Flex Fuel
@@ -417,6 +423,77 @@ bool periodicTickDue(uint32_t now, uint32_t &lastTick, uint32_t interval)
   return true;
 }
 
+RollingFuelEconomy rollingFuelEconomy;
+portMUX_TYPE rollingMpgLock = portMUX_INITIALIZER_UNLOCKED;
+uint32_t rollingMpgRevision = 0;
+uint32_t rollingMpgSavedRevision = 0;
+uint32_t rollingMpgSaveCount = 0;
+bool rollingMpgRestored = false;
+constexpr char RollingMpgNamespace[] = "rolling-mpg";
+constexpr char RollingMpgKey[] = "window";
+
+void sampleRollingMpg(uint32_t now, bool frontValid, float frontMph)
+{
+  static uint32_t previousTick = now;
+  static bool previousValid = false;
+  const uint32_t elapsed = now - previousTick;
+  previousTick = now;
+  const bool valid = frontValid && fuelFlow.fresh(millis());
+  const bool integrate = valid && previousValid && elapsed <= WheelFrameTimeoutUs;
+  previousValid = valid;
+  if (!integrate || (frontMph == 0.0f && fuelFlow.value == 0.0f))
+    return;
+
+  const double hours = elapsed / 3600000000.0;
+  // Holley flow is gasoline-referenced lb/h. Converting its mass to blend
+  // mass and dividing by blend density would cancel the density correction.
+  constexpr double poundsPerGallon = GasolineSpecificGravity * 8.3454;
+  portENTER_CRITICAL(&rollingMpgLock);
+  rollingFuelEconomy.add(frontMph * hours, fuelFlow.value * hours / poundsPerGallon);
+  ++rollingMpgRevision;
+  portEXIT_CRITICAL(&rollingMpgLock);
+}
+
+void restoreRollingMpg()
+{
+  Preferences settings;
+  RollingFuelEconomy saved;
+  if (settings.begin(RollingMpgNamespace, true) &&
+      settings.getBytesLength(RollingMpgKey) == sizeof(saved) &&
+      settings.getBytes(RollingMpgKey, &saved, sizeof(saved)) == sizeof(saved) && saved.valid())
+  {
+    rollingFuelEconomy = saved;
+    rollingMpgRestored = true;
+  }
+}
+
+void rollingMpgSaveTask(void *)
+{
+  for (;;)
+  {
+    vTaskDelay(pdMS_TO_TICKS(60000));
+    RollingFuelEconomy snapshot;
+    portENTER_CRITICAL(&rollingMpgLock);
+    const uint32_t revision = rollingMpgRevision;
+    const bool dirty = revision != rollingMpgSavedRevision;
+    if (dirty)
+      snapshot = rollingFuelEconomy;
+    portEXIT_CRITICAL(&rollingMpgLock);
+    if (!dirty)
+      continue;
+
+    Preferences settings;
+    if (settings.begin(RollingMpgNamespace, false) &&
+        settings.putBytes(RollingMpgKey, &snapshot, sizeof(snapshot)) == sizeof(snapshot))
+    {
+      portENTER_CRITICAL(&rollingMpgLock);
+      rollingMpgSavedRevision = revision;
+      ++rollingMpgSaveCount;
+      portEXIT_CRITICAL(&rollingMpgLock);
+    }
+  }
+}
+
 void publishWheelSpeeds()
 {
   static uint32_t lastTickUs = micros();
@@ -433,18 +510,25 @@ void publishWheelSpeeds()
   WheelSpeedWindow *const wheels[] = {&frontLeftWheel, &frontRightWheel, &rearLeftWheel, &rearRightWheel};
   float mph[4]{};
   bool allValid = true;
+  bool frontValid = true;
   for (unsigned i = 0; i < 4; ++i)
   {
     if (calculateWheelSpeed(*wheels[i], now, mph[i]))
       queueHolleyFloat(wheels[i]->outputId, mph[i]);
     else
+    {
       allValid = false;
+      if (i < 2)
+        frontValid = false;
+    }
   }
+
+  const float frontMph = (mph[0] + mph[1]) * 0.5f;
+  sampleRollingMpg(now, frontValid, frontMph);
 
   if (!rearSlipSourceActive)
     return;
 
-  const float frontMph = (mph[0] + mph[1]) * 0.5f;
   const float rearMph = (mph[2] + mph[3]) * 0.5f;
   // Publish zero while wheel data is incomplete or the windows are rebuilding.
   const float slipPercent = allValid ? calculateRearWheelSlip(frontMph, rearMph) : 0.0f;
@@ -735,6 +819,28 @@ void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte
   }
 }
 
+void updateRollingMpg(uint32_t now)
+{
+  static uint32_t lastTick = now;
+  if (!periodicTickDue(now, lastTick, 1000))
+    return;
+  double miles, gallons;
+  rollingFuelEconomy.totals(miles, gallons);
+  const float mpg = gallons > 0.0 ? miles / gallons : 0.0f;
+  const bool valid = mpg > 0.0f && std::isfinite(mpg);
+  recordParameter(DashboardRollingMpg, valid ? mpg : 0.0f, nullptr, 0,
+                  valid ? DashboardSampleOk : DashboardNoSamples);
+
+  portENTER_CRITICAL(&rollingMpgLock);
+  const bool saved = rollingMpgRevision == rollingMpgSavedRevision;
+  const uint32_t saveCount = rollingMpgSaveCount;
+  portEXIT_CRITICAL(&rollingMpgLock);
+
+  portENTER_CRITICAL(&dashboardLock);
+  dashboard.rollingMpg = {miles, gallons, saveCount, saved, rollingMpgRestored};
+  portEXIT_CRITICAL(&dashboardLock);
+}
+
 void setPowerPublicationState(PowerPublicationState state)
 {
   static PowerPublicationState lastState = PowerPublicationState::Waiting;
@@ -823,19 +929,18 @@ float estimateAirflowLbPerMinute()
   if (fuelFlow.value == 0.0f)
     return 0.0f;
 
-  constexpr float gasolineSg = 0.750f;
   constexpr float ethanolSg = 0.794f;
   constexpr float gasolineStoich = 14.7f;
   constexpr float ethanolStoich = 9.0f;
 
   // Flex Fuel reports a volume fraction. Stoichiometric AFR is mass-weighted.
   const float ethanolVolume = ethanolPercent.value / 100.0f;
-  const float blendSg = gasolineSg * (1.0f - ethanolVolume) + ethanolSg * ethanolVolume;
+  const float blendSg = GasolineSpecificGravity * (1.0f - ethanolVolume) + ethanolSg * ethanolVolume;
   const float ethanolMass = ethanolSg * ethanolVolume / blendSg;
   const float blendStoich = gasolineStoich * (1.0f - ethanolMass) + ethanolStoich * ethanolMass;
   // Holley AFR is on the gasoline scale and fuel flow is gasoline-referenced.
   const float lambda = averageAfr.value / gasolineStoich;
-  const float correctedFuelFlow = fuelFlow.value * blendSg / gasolineSg;
+  const float correctedFuelFlow = fuelFlow.value * blendSg / GasolineSpecificGravity;
   return correctedFuelFlow * lambda * blendStoich / 60.0f;
 }
 
@@ -947,6 +1052,9 @@ bool pollHolley()
 void setup()
 {
   Serial.begin(115200);
+  restoreRollingMpg();
+  if (xTaskCreate(rollingMpgSaveTask, "mpg-save", 4096, nullptr, 1, nullptr) != pdPASS)
+    Serial.println("Rolling MPG save task creation failed");
   // HTTP runs separately so browser connections do not block CAN polling.
   if (xTaskCreate(dashboardTask, "dashboard", 8192, nullptr, 1, nullptr) != pdPASS)
     Serial.println("Dashboard task creation failed");
@@ -1067,6 +1175,7 @@ void loop()
   static uint32_t lastYield = millis();
   const uint32_t now = millis();
   publishPowerEstimate(now);
+  updateRollingMpg(now);
   publishTransmissionStatus1(now);
   publishTransmissionStatus2(now);
   publishTransmissionTemperature(now);
