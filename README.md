@@ -692,6 +692,9 @@ regression suite** in the Flask app.
 
 ## Automated firmware builds and releases
 
+Add the new version's section to the [firmware changelog](CHANGELOG.md).
+GitHub Actions copies that section into the GitHub release notes.
+
 GitHub Actions builds the ESP-CAN-X2 OTA application binary after firmware
 changes reach `main`. To build it on demand, open **Actions → Firmware
 build and release → Run workflow**. The completed run has a `gateway-ota`

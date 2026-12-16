@@ -102,6 +102,13 @@ jobs:
           mkdir -p dist
           cp "$app" "dist/$asset"
           (cd dist && sha256sum "$asset" > "$asset.sha256")
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v heading="## v$FIRMWARE_VERSION" '
+              $0 == heading { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > dist/release-notes.md
+          fi
           printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -144,9 +151,12 @@ jobs:
             echo "::error::A draft or incomplete release already exists for $TAG. Review its assets before publishing."
             exit 1
           fi
-          flags=()
+          flags=(--generate-notes)
+          if [[ -s release-notes.md ]]; then
+            flags=(--notes-file release-notes.md)
+          fi
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease)
           fi
           gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
-            --verify-tag --title "E38 Holley EFI Gateway $TAG" --generate-notes "${flags[@]}"
+            --verify-tag --title "E38 Holley EFI Gateway $TAG" "${flags[@]}"
