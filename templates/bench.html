@@ -29,7 +29,7 @@
           <option value="{{ value }}" data-minimum="{{ minimums.get(value, '') }}">{{ label }}</option>
           {% endfor %}
         </select>
-        <p class="field-note" id="scenario-note">Runs every scenario in about 3½ minutes.</p>
+        <p class="field-note" id="scenario-note"></p>
         <fieldset class="interfaces">
           <legend>SocketCAN interfaces</legend>
           <div class="field">
@@ -45,12 +45,14 @@
             <span class="field-note">1 Mbps</span>
           </div>
         </fieldset>
-        <label for="stimulus">Non-wheel stimulus</label>
-        <select id="stimulus" name="stimulus">
-          <option value="10">10 Hz</option>
-          <option value="5">5 Hz</option>
-        </select>
-        <p id="stimulus-note" class="field-note">Steady tests run at both rates in the full suite.</p>
+        <div id="stimulus-field">
+          <label for="stimulus">Non-wheel stimulus</label>
+          <select id="stimulus" name="stimulus">
+            <option value="10">10 Hz</option>
+            <option value="5">5 Hz</option>
+          </select>
+          <p id="stimulus-note" class="field-note">Steady tests run at both rates in the full suite.</p>
+        </div>
         <div id="duration-field" class="field" hidden>
           <label for="seconds">Duration in seconds <span class="muted">(optional)</span></label>
           <input type="number" id="seconds" name="seconds" step="any">
@@ -77,6 +79,11 @@
         <div><dt>Passed</dt><dd id="passed" class="pass-value">—</dd></div>
         <div><dt>Failed</dt><dd id="failed" class="fail-value">—</dd></div>
       </dl>
+
+      <div id="power-prompt" class="power-prompt" role="status" hidden>
+        <p id="power-instructions"></p>
+        <button type="button" class="primary" id="confirm-power">Continue</button>
+      </div>
 
       <div class="console-toolbar">
         <div class="filters" role="group" aria-label="Filter test output">

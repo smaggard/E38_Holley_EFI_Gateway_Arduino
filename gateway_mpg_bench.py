@@ -22,6 +22,7 @@ from gateway_can_bench import (
     frame_bytes,
     holley_value,
     wheel_packet,
+    run_all,
 )
 
 SIMULATED_MPH = 2400.0
@@ -160,6 +161,14 @@ def check_distance_to_empty(gm, holley):
     print("PASS Input #7 stops when GM fuel level expires", flush=True)
 
 
+def confirm_power_step(args, step, message):
+    if args.browser:
+        print(f"BENCH_PROMPT {step}", flush=True)
+        input()
+    else:
+        input(message)
+
+
 def run(args):
     with socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as gm, \
          socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as holley:
@@ -195,16 +204,43 @@ def run(args):
         time.sleep(FLASH_SETTLE_SECONDS)
         saved = check_window(holley, 15.0)
 
-        input("Turn the gateway off, then press Enter while it is still off. ")
+        confirm_power_step(args, "off", "Turn the gateway off, then press Enter while it is still off. ")
         if read_holley_float(holley, ROLLING_MPG_ID, 3.0) is not None:
             raise RuntimeError("Rolling MPG was still transmitting with the gateway expected to be off.")
-        input("Turn the gateway back on, then press Enter. ")
+        confirm_power_step(args, "on", "Turn the gateway back on, then press Enter. ")
         restored = read_holley_float(holley, ROLLING_MPG_ID, 20.0)
         if restored is None:
             raise RuntimeError("No rolling MPG received after power returned.")
         if not math.isclose(restored, saved, rel_tol=0, abs_tol=0.02):
             raise RuntimeError(f"Expected saved {saved:.2f} MPG after reboot, got {restored:.2f} MPG.")
         print(f"PASS restored {restored:.2f} MPG on Holley CAN before any new stimulus", flush=True)
+
+
+def run_mpg_test(args):
+    try:
+        run(args)
+    except (OSError, RuntimeError, ValueError, EOFError) as error:
+        print(f"FAIL MPG bench: {error}", file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+def run_full_suite(args):
+    try:
+        standard = run_all(args.gm, args.holley, False, args.stimulus_hz)
+    except OSError as error:
+        print(f"FAIL standard gateway regression: {error}", file=sys.stderr, flush=True)
+        standard = 1
+    results = [("Standard gateway regression", standard)]
+    for label, distance_to_empty in (("Distance to empty", True), ("Rolling MPG and power-cycle restore", False)):
+        print(f"\n=== {label} ===", flush=True)
+        scenario = argparse.Namespace(**vars(args))
+        scenario.distance_to_empty = distance_to_empty
+        results.append((label, run_mpg_test(scenario)))
+    print("\nRegression summary", flush=True)
+    for label, result in results:
+        print(f"{'PASS' if result == 0 else 'FAIL'} {label}", flush=True)
+    return int(any(result for _, result in results))
 
 
 def main():
@@ -214,19 +250,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--distance-to-empty", action="store_true",
                       help="check the 20-mile reserve and Holley CAN Input #7")
+    mode.add_argument("--all-tests", action="store_true", help="run standard, range and rolling MPG tests")
     mode.add_argument("--fresh-history", action="store_true",
                         help="verify the five-mile threshold on a gateway with empty MPG history")
+    parser.add_argument("--stimulus-hz", type=float, choices=(5, 10), default=10,
+                        help="standard regression stimulus rate with --all-tests")
+    parser.add_argument("--browser", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         parser.error("this test opens Linux SocketCAN interfaces")
     if args.gm == args.holley:
         parser.error("GM and Holley must use separate interfaces")
-    try:
-        run(args)
-    except (OSError, RuntimeError, ValueError, EOFError) as error:
-        print(f"FAIL MPG bench: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return run_full_suite(args) if args.all_tests else run_mpg_test(args)
 
 
 if __name__ == "__main__":

@@ -21,10 +21,21 @@ from gateway_can_bench import SCENARIO_MIN_SECONDS
 
 
 BENCH_SCRIPT = Path(__file__).with_name("gateway_can_bench.py")
+MPG_SCRIPT = Path(__file__).with_name("gateway_mpg_bench.py")
+MPG_SCENARIO_FLAGS = {
+    "all": "--all-tests",
+    "distance-to-empty": "--distance-to-empty",
+    "rolling-mpg": None,
+    "rolling-mpg-fresh": "--fresh-history",
+}
+POWER_STEPS = {"off", "on"}
 INTERFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}")
 ACTIVE_STATES = {"running", "stopping"}
 SCENARIO_LABELS = {
     "all": "Full regression suite",
+    "distance-to-empty": "Distance to empty",
+    "rolling-mpg": "Rolling MPG and power-cycle restore",
+    "rolling-mpg-fresh": "Rolling MPG from empty history",
     "steady": "Steady traffic",
     "status": "Holley status and recovery",
     "estimator-load": "Horsepower and torque calculations",
@@ -57,14 +68,22 @@ def bench_command(options):
     rate = options.get("stimulus_hz", 10)
     if rate not in (5, 10):
         raise ValueError("Choose a 5 Hz or 10 Hz stimulus rate.")
+    if scenario in MPG_SCENARIO_FLAGS:
+        if options.get("seconds") is not None:
+            raise ValueError("This test uses a fixed sequence.")
+        command = [sys.executable, "-u", str(MPG_SCRIPT), f"--gm={gm}", f"--holley={holley}", "--browser"]
+        flag = MPG_SCENARIO_FLAGS[scenario]
+        if flag:
+            command.append(flag)
+        if scenario == "all":
+            command.append(f"--stimulus-hz={rate}")
+        return command, SCENARIO_LABELS[scenario]
+
     command = [sys.executable, "-u", str(BENCH_SCRIPT),
-               f"--gm={gm}", f"--holley={holley}", f"--stimulus-hz={rate}"]
-    command.extend(["--all-tests"] if scenario == "all" else ["--scenario", scenario])
+               f"--gm={gm}", f"--holley={holley}", f"--stimulus-hz={rate}", "--scenario", scenario]
 
     seconds = options.get("seconds")
     if seconds is not None:
-        if scenario == "all":
-            raise ValueError("Duration applies to individual scenarios.")
         minimum = SCENARIO_MIN_SECONDS[scenario]
         try:
             duration = float(seconds) if type(seconds) in (float, int) else math.nan
@@ -90,10 +109,18 @@ class BenchRun:
     passed: int = 0
     failed: int = 0
     in_summary: bool = False
+    prompt: dict = None
 
     def append(self, line):
+        marker, _, step = line.partition(" ")
+        if marker == "BENCH_PROMPT" and step in POWER_STEPS:
+            if self.status == "running":
+                self.prompt = {"id": self.next_line, "step": step}
+            line = "Waiting for you to turn gateway power " + step
         if line == "Regression summary":
             self.in_summary = True
+        elif line.startswith("==="):
+            self.in_summary = False
         if not self.in_summary:
             self.passed += line.startswith("PASS ")
             self.failed += line.startswith("FAIL ")
@@ -108,7 +135,7 @@ class BenchRun:
             "elapsed": round(end_time - self.started, 1),
             "exit_code": self.exit_code, "passed": self.passed, "failed": self.failed,
             "lines": list(self.lines)[max(0, offset - first_line):],
-            "next": self.next_line, "truncated": offset < first_line,
+            "next": self.next_line, "truncated": offset < first_line, "prompt": self.prompt,
         }
 
 
@@ -123,7 +150,7 @@ class BenchRunner:
             if self.current and self.current.status in ACTIVE_STATES:
                 raise RuntimeError("A bench test is already active.")
             process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
@@ -140,6 +167,8 @@ class BenchRunner:
                     run.append(line.rstrip("\r\n"))
         exit_code = run.process.wait()
         with self.lock:
+            run.process.stdin.close()
+            run.prompt = None
             run.exit_code = exit_code
             run.finished = time.monotonic()
             run.status = ("stopped" if run.status == "stopping" else
@@ -157,6 +186,21 @@ class BenchRunner:
             except ProcessLookupError:
                 return False
             run.status = "stopping"
+            run.prompt = None
+            return True
+
+    def confirm_power(self, run_id, prompt_id):
+        with self.lock:
+            run = self.current
+            if (not run or run.run_id != run_id or run.status != "running" or
+                    not run.prompt or run.prompt["id"] != prompt_id or run.process.poll() is not None):
+                return False
+            try:
+                run.process.stdin.write("\n")
+                run.process.stdin.flush()
+            except OSError:
+                return False
+            run.prompt = None
             return True
 
     def snapshot(self, run_id, offset):
@@ -207,6 +251,16 @@ def create_app(password):
             return jsonify(error=str(error)), 409
         except OSError as error:
             return jsonify(error=f"Could not start the bench script: {error}"), 500
+
+    @app.post("/api/run/<int:run_id>/confirm-power")
+    def confirm_power(run_id):
+        body = request.get_json(silent=True)
+        prompt_id = body.get("prompt_id") if isinstance(body, dict) else None
+        if type(prompt_id) is not int:
+            return jsonify(error="Send the current power prompt ID."), 400
+        if not runner.confirm_power(run_id, prompt_id):
+            return jsonify(error="This power prompt is no longer active."), 409
+        return jsonify(id=run_id), 202
 
     @app.post("/api/run/<int:run_id>/stop")
     def stop_run(run_id):

@@ -25,15 +25,26 @@ let selectedFilter = "all";
 let failureDetail = false;
 let updating = false;
 let submitting = false;
+let powerPrompt = null;
 
 function updateScenario() {
   const fullSuite = scenario.value === "all";
-  get("duration-field").hidden = fullSuite;
-  duration.disabled = fullSuite;
-  duration.min = scenario.selectedOptions[0].dataset.minimum;
-  duration.placeholder = duration.min ? "Default" : "";
-  get("scenario-note").hidden = !fullSuite;
+  const minimum = scenario.selectedOptions[0].dataset.minimum;
+  get("duration-field").hidden = !minimum;
+  duration.disabled = !minimum;
+  duration.min = minimum;
+  duration.placeholder = minimum ? "Default" : "";
+  get("stimulus-field").hidden = !fullSuite && !minimum;
   get("stimulus-note").hidden = !fullSuite;
+  const notes = {
+    all: "About 20 minutes plus two gateway power prompts.",
+    "distance-to-empty": "Checks Holley Input #7 and the 20-mile reserve.",
+    "rolling-mpg": "About 16 minutes plus two gateway power prompts.",
+    "rolling-mpg-fresh": "Use a gateway with empty MPG history to check the five-mile startup threshold.",
+  };
+  const note = get("scenario-note");
+  note.textContent = notes[scenario.value] || "";
+  note.hidden = note.textContent === "";
 }
 
 function setError(message) {
@@ -54,6 +65,7 @@ async function requestSnapshot(url, options) {
 function showButtons() {
   get("start").disabled = submitting || activeStates.includes(runStatus);
   get("stop").disabled = submitting || runStatus !== "running";
+  get("confirm-power").disabled = submitting || !powerPrompt || runStatus !== "running";
 }
 
 function applyFilter() {
@@ -118,6 +130,15 @@ function showRun(run) {
   runId = run.id ?? null;
   offset = run.next ?? 0;
   runStatus = run.status;
+  powerPrompt = run.prompt ?? null;
+  get("power-prompt").hidden = !powerPrompt;
+  if (powerPrompt) {
+    const powerOff = powerPrompt.step === "off";
+    get("power-instructions").textContent = powerOff
+      ? "Turn the gateway off and leave the Raspberry Pi powered. Confirm while the gateway is still off."
+      : "Turn the gateway back on, then confirm to check the restored MPG on CAN.";
+    get("confirm-power").textContent = powerOff ? "Gateway is off" : "Gateway is back on";
+  }
   get("run-label").textContent = run.label || "No run selected";
   const badge = get("run-status");
   badge.className = "badge " + run.status;
@@ -196,6 +217,11 @@ form.addEventListener("submit", (event) => {
 
 get("stop").addEventListener("click", () => {
   void submitAction("/api/run/" + runId + "/stop", {});
+});
+get("confirm-power").addEventListener("click", () => {
+  if (powerPrompt) {
+    void submitAction("/api/run/" + runId + "/confirm-power", {prompt_id: powerPrompt.id});
+  }
 });
 scenario.addEventListener("change", updateScenario);
 get("show-all").addEventListener("click", () => {

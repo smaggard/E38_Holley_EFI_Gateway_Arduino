@@ -642,11 +642,18 @@ checks at 10 Hz non-wheel stimulus, after a 1.25-second warm-up.
 
 ## Raspberry Pi browser bench
 
-The Flask app runs the same bench script and displays pass and fail checks
-in color as output arrives. You can choose the full suite or an individual
-scenario, stop an active test, and save the output as a text file. The app
-runs one test at a time. Use the same isolated CAN bench and interface setup
-as for the command-line tester.
+The Flask app runs the command-line bench tests and displays pass and fail
+checks as output arrives. **Full regression suite** includes the standard
+gateway tests, distance to empty, and rolling MPG with power-cycle restore.
+Allow about 20 minutes plus the time needed to power-cycle the gateway.
+The app runs one test at a time and can stop a run or save its log.
+
+Choose **Distance to empty** or **Rolling MPG and power-cycle restore** to
+run that test by itself. **Rolling MPG from empty history** also checks the
+five-mile startup threshold and requires empty MPG history. When a rolling
+MPG test pauses, follow the power instructions in the browser and confirm
+each step. Leave the Pi powered. The Pi reads both measurements directly
+on the isolated CAN bench.
 
 On the Pi, from the directory containing `gateway_can_web.py`:
 

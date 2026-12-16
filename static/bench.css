@@ -93,3 +93,11 @@ footer { color: var(--muted); padding-bottom: 24px; font-size: .76rem; }
   .connection { font-size: .72rem; }
   .metrics div { padding-inline: 8px; }
 }
+
+.power-prompt {
+  margin: 0 0 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+.power-prompt p { margin: 0 0 0.65rem; }
