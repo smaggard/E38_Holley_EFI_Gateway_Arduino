@@ -188,6 +188,9 @@ bool setupCan2()
 // Limit transmit attempts per CAN ID. A newer value replaces a pending one.
 constexpr uint32_t HolleyMinSendIntervalUs = 19000;
 constexpr uint32_t HolleyEstimateIntervalMs = HolleyMinSendIntervalUs / 1000;
+constexpr uint32_t FuelEconomyUpdateIntervalMs = 1000;
+constexpr uint32_t HolleyFuelEconomySendIntervalUs = 100000;
+constexpr uint32_t HolleyFuelEconomyRepeatTimeoutUs = 1500000;
 constexpr uint32_t GmShaftStatusIntervalUs = 12500;
 constexpr uint32_t GmGearStatusIntervalMs = 25;
 constexpr uint32_t GmFluidTemperatureIntervalMs = 500;
@@ -199,6 +202,7 @@ struct HolleyOutput
   unsigned dashboardIndex;
   // Zero means send once per queued update instead of repeating a fresh value.
   uint32_t repeatTimeoutUs;
+  uint32_t sendIntervalUs = HolleyMinSendIntervalUs;
   float value;
   uint32_t updatedUs;
   uint32_t lastAttemptUs;
@@ -220,8 +224,10 @@ HolleyOutput holleyOutputs[] = {
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
   {HolleyRightRearSpeed, DashboardRightRearSpeed},
   {HolleyRearWheelSlip, DashboardRearWheelSlip},
-  {HolleyRollingMpg, DashboardRollingMpgOutput},
-  {HolleyDistanceToEmpty, DashboardDistanceToEmpty}
+  {HolleyRollingMpg, DashboardRollingMpgOutput, HolleyFuelEconomyRepeatTimeoutUs,
+   HolleyFuelEconomySendIntervalUs},
+  {HolleyDistanceToEmpty, DashboardDistanceToEmpty, HolleyFuelEconomyRepeatTimeoutUs,
+   HolleyFuelEconomySendIntervalUs}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -257,8 +263,13 @@ bool serviceHolleyOutput()
       output.pending = false;
       continue;
     }
-    if (output.attempted && now - output.lastAttemptUs < HolleyMinSendIntervalUs)
+    if (output.attempted && now - output.lastAttemptUs < output.sendIntervalUs)
       continue;
+    if (output.id == HolleyDistanceToEmpty && !gmFuelLevelPercent.fresh(millis(), GmFuelLevelMaxAgeMs))
+    {
+      output.pending = false;
+      continue;
+    }
 
     const float value = output.value;
     output.pending = output.repeatTimeoutUs != 0;
@@ -831,7 +842,7 @@ void recordHolleyTelemetry(unsigned long id, float value, const byte *data, byte
 void updateRollingMpg(uint32_t now)
 {
   static uint32_t lastTick = now;
-  if (!periodicTickDue(now, lastTick, 1000))
+  if (!periodicTickDue(now, lastTick, FuelEconomyUpdateIntervalMs))
     return;
   double miles, gallons;
   rollingFuelEconomy.totals(miles, gallons);

@@ -3,6 +3,7 @@
 
 import argparse
 import math
+import statistics
 import socket
 import struct
 import sys
@@ -34,15 +35,16 @@ DISTANCE_TO_EMPTY_ID = 0x1E21A002
 GM_FUEL_LEVEL_ID = 0x4D1
 HOLLEY_FUEL_LEVEL_ID = 0x1E202001
 FLASH_SETTLE_SECONDS = 65.0
+FUEL_ECONOMY_OBSERVATION_SECONDS = 8.0
 
 
-def configure_receiver(holley, input_id):
+def configure_receiver(holley, *input_ids):
     sol_can_raw = getattr(socket, "SOL_CAN_RAW", 101)
     can_raw_filter = getattr(socket, "CAN_RAW_FILTER", 1)
-    can_id = input_id | CAN_EFF_FLAG
     # CAN_ERR_FLAG in a SocketCAN mask selects the error-frame receive list.
     mask = CAN_ID_MASK | CAN_EFF_FLAG | getattr(socket, "CAN_RTR_FLAG", 0x40000000)
-    holley.setsockopt(sol_can_raw, can_raw_filter, struct.pack("=II", can_id, mask))
+    filters = b"".join(struct.pack("=II", input_id | CAN_EFF_FLAG, mask) for input_id in input_ids)
+    holley.setsockopt(sol_can_raw, can_raw_filter, filters)
 
 
 def read_holley_float(holley, input_id, timeout):
@@ -58,13 +60,21 @@ def read_holley_float(holley, input_id, timeout):
         frame = holley.recv(CAN_FRAME.size)
     except TimeoutError:
         return None
+    received_id, value = decode_holley_float(frame)
+    if received_id != input_id:
+        raise RuntimeError(f"Expected Holley CAN ID 0x{input_id:08X}, received 0x{received_id:08X}.")
+    return value
+
+
+def decode_holley_float(frame):
     can_id, length, payload = CAN_FRAME.unpack(frame)
+    input_id = can_id & CAN_ID_MASK
     if can_id != (input_id | CAN_EFF_FLAG) or length != 4:
         raise RuntimeError(f"Unexpected frame on Holley CAN ID 0x{input_id:08X}.")
     value = struct.unpack(">f", payload[:4])[0]
     if not math.isfinite(value) or value < 0 or (input_id == ROLLING_MPG_ID and value == 0):
         raise RuntimeError(f"Invalid value on Holley CAN ID 0x{input_id:08X}: {value}")
-    return value
+    return input_id, value
 
 
 def drive(gm, holley, miles, mpg):
@@ -159,6 +169,62 @@ def check_distance_to_empty(gm, holley):
     if read_holley_float(holley, DISTANCE_TO_EMPTY_ID, 2.0) is not None:
         raise RuntimeError("Distance to empty continued transmitting after GM fuel level expired.")
     print("PASS Input #7 stops when GM fuel level expires", flush=True)
+    check_fuel_economy_timing(gm, holley)
+
+
+def check_output_timing(label, samples):
+    if len(samples) < 2 or samples[-1][0] <= samples[0][0]:
+        raise RuntimeError(f"{label}: too few timed CAN frames to measure transmit timing.")
+    gaps = [current[0] - previous[0] for previous, current in zip(samples, samples[1:])]
+    hz = len(gaps) / sum(gaps)
+    expected_count = 10 * FUEL_ECONOMY_OBSERVATION_SECONDS
+    if (abs(len(samples) - expected_count) > 8 or not 9.0 <= hz <= 10.8
+            or not all(0.060 <= gap <= 0.160 for gap in gaps)):
+        raise RuntimeError(f"{label}: expected 10 Hz, received {len(samples)} frames at {hz:.2f} Hz "
+                           f"with gaps of {min(gaps) * 1000:.1f}–{max(gaps) * 1000:.1f} ms.")
+
+    changes = [current[0] for previous, current in zip(samples, samples[1:]) if current[1] != previous[1]]
+    intervals = [current - previous for previous, current in zip(changes, changes[1:])]
+    if len(changes) < 6 or not all(0.75 <= gap <= 1.25 for gap in intervals):
+        observed = ", ".join(f"{gap:.2f}" for gap in intervals[:8]) or "none"
+        raise RuntimeError(f"{label}: expected one value change per second. Saw {len(changes)} changes "
+                           f"with intervals in seconds of {observed}.")
+    print(f"PASS {label}: {hz:.2f} Hz, median recalculation interval {statistics.median(intervals):.2f} s",
+          flush=True)
+
+
+def check_fuel_economy_timing(gm, holley):
+    print("Checking Inputs #6 and #7 while simulated idle burns fuel", flush=True)
+    configure_receiver(holley, ROLLING_MPG_ID, DISTANCE_TO_EMPTY_ID)
+    holley.setblocking(False)
+    samples = {ROLLING_MPG_ID: [], DISTANCE_TO_EMPTY_ID: []}
+    fuel_level = frame_bytes(GM_FUEL_LEVEL_ID, bytes([0, 0, 0, 0, 0, 255, 0, 0]))
+    fuel_flow = frame_bytes(FUEL_FLOW_ID, holley_value(30.0 * POUNDS_PER_GALLON), extended=True)
+    settle, observation = 1.5, FUEL_ECONOMY_OBSERVATION_SECONDS
+    start = time.monotonic()
+    for tick in range(int((settle + observation) / WHEEL_PERIOD)):
+        due = start + tick * WHEEL_PERIOD
+        delay = due - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        front = wheel_packet(0, FRONT_COUNTS_PER_MILE, 0, tick)
+        gm.send(frame_bytes(FRONT_WHEEL_ID, front * 2))
+        gm.send(fuel_level)
+        holley.send(fuel_flow)
+
+        while True:
+            try:
+                frame = holley.recv(CAN_FRAME.size)
+            except BlockingIOError:
+                break
+            elapsed = time.monotonic() - start
+            if settle <= elapsed < settle + observation:
+                input_id, value = decode_holley_float(frame)
+                if input_id in samples:
+                    samples[input_id].append((elapsed, value))
+
+    check_output_timing("Holley Input #6 rolling MPG", samples[ROLLING_MPG_ID])
+    check_output_timing("Holley Input #7 distance to empty", samples[DISTANCE_TO_EMPTY_ID])
 
 
 def confirm_power_step(args, step, message):
