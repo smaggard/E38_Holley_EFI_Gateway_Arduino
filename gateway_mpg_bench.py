@@ -31,6 +31,7 @@ STATUS_INTERVAL = 1.25
 ROLLING_MPG_ID = 0x1E216002
 DISTANCE_TO_EMPTY_ID = 0x1E21A002
 GM_FUEL_LEVEL_ID = 0x4D1
+HOLLEY_FUEL_LEVEL_ID = 0x1E202001
 FLASH_SETTLE_SECONDS = 65.0
 
 
@@ -106,7 +107,25 @@ def check_window(holley, expected):
     return measured
 
 
+def send_fuel_level(gm, raw_level):
+    payload = bytes([0, 0, 0, 0, 0, raw_level, 0, 0])
+    frame = frame_bytes(GM_FUEL_LEVEL_ID, payload)
+    # Keep the level fresh across a one-second gateway publish interval.
+    for _ in range(20):
+        gm.send(frame)
+        time.sleep(0.1)
+
+
 def check_distance_to_empty(gm, holley):
+    configure_receiver(holley, HOLLEY_FUEL_LEVEL_ID)
+    probe_level = 192
+    send_fuel_level(gm, probe_level)
+    echoed_level = read_holley_float(holley, HOLLEY_FUEL_LEVEL_ID, 1.3)
+    if echoed_level is None or not math.isclose(echoed_level, probe_level * 100 / 255, abs_tol=0.05):
+        raise RuntimeError("GM fuel-level probe failed. The gateway did not echo can0 frame 0x4D1 "
+                           "on Holley ID 0x1E202001. Check GM CAN1 and Pi can0 at 500 kbps.")
+    print(f"PASS GM fuel level reached gateway CAN1 ({echoed_level:.2f}%)", flush=True)
+    configure_receiver(holley, ROLLING_MPG_ID)
     print("Building a valid rolling MPG reference", flush=True)
     drive(gm, holley, 5.8, 30.0)
     time.sleep(STATUS_INTERVAL)
@@ -123,17 +142,14 @@ def check_distance_to_empty(gm, holley):
         levels.append(("Below reserve", low))
     levels.append(("Empty", 0))
     for label, raw_level in levels:
-        payload = bytes([0, 0, 0, 0, 0, raw_level, 0, 0])
-        frame = frame_bytes(GM_FUEL_LEVEL_ID, payload)
-        # Keep the level fresh across a one-second gateway publish interval.
-        for _ in range(20):
-            gm.send(frame)
-            time.sleep(0.1)
+        send_fuel_level(gm, raw_level)
 
         measured = read_holley_float(holley, DISTANCE_TO_EMPTY_ID, 1.35)
         expected = max(0.0, 26.0 * raw_level / 255.0 * mpg - 20.0)
         if measured is None:
-            raise RuntimeError("No distance-to-empty frame on Holley CAN Input #7 (0x1E21A002).")
+            raise RuntimeError("GM fuel level and rolling MPG passed, but no distance-to-empty frame "
+                               "appeared on Holley CAN Input #7 (0x1E21A002). Verify the gateway "
+                               "dashboard has the Distance to empty (20 mi reserve) row.")
         if not math.isclose(measured, expected, rel_tol=0, abs_tol=0.10):
             raise RuntimeError(f"{label}: expected {expected:.2f} mi, received {measured:.2f} mi.")
         print(f"PASS Input #7 {label}: {measured:.2f} mi (expected {expected:.2f})", flush=True)
