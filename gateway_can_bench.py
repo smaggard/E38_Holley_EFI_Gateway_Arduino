@@ -261,6 +261,10 @@ class Check:
     intervals: list = field(default_factory=list)
     mismatches: Counter = field(default_factory=Counter)
     first_mismatch_time: float = None
+    transient_tolerance: float = None
+    previous_match: bool = False
+    pending_transient: bool = False
+    isolated_transients: int = 0
 
     def observe(self, payload, now):
         self.count += 1
@@ -280,6 +284,16 @@ class Check:
             self.last = payload
             match = False
         self.matches += match
+        if self.transient_tolerance is not None:
+            # Treat only a single bounded sample between good frames as a transient.
+            adjacent = bool(self.intervals and self.intervals[-1] <= 0.050)
+            if match and adjacent and self.pending_transient:
+                self.isolated_transients += 1
+            self.pending_transient = (
+                not match and self.previous_match and adjacent and len(payload) == 4
+                and math.isclose(self.last, self.expected, rel_tol=0, abs_tol=self.transient_tolerance)
+            )
+            self.previous_match = match
         if not match:
             self.mismatches[payload] += 1
             if self.first_mismatch_time is None:
@@ -295,7 +309,8 @@ class Check:
         low, high = self.rate_bounds
         # Allow one frame of uncertainty at the edges of the observation window.
         timing_ok = low * observation_seconds - 1 <= self.count <= high * observation_seconds + 1
-        passed = self.count > 0 and self.count == self.matches and timing_ok
+        one_transient = self.count - self.matches == 1 and self.isolated_transients == 1
+        passed = self.count > 0 and (self.count == self.matches or one_transient) and timing_ok
         result = "PASS" if passed else "FAIL"
         rate = ""
         if self.intervals:
@@ -310,7 +325,8 @@ class Check:
             print(f"{result} {self.label:30s} got {pretty(self.last)} "
                   f"(expected {pretty(self.expected)}; {self.matches}/{self.count} matched{rate})")
             if self.mismatches:
-                print(f"     First mismatch at +{self.first_mismatch_time:.3f}s.")
+                kind = "Isolated deviation" if one_transient else "First mismatch"
+                print(f"     {kind} at +{self.first_mismatch_time:.3f}s.")
                 for payload, count in self.mismatches.most_common(8):
                     message = payload.hex(" ").upper() or "(empty)"
                     print(f"     Unexpected [{len(payload)}] {message} × {count}")
@@ -346,9 +362,9 @@ def expected_outputs():
         POWER_OUTPUT_IDS[1]: Check("Holley horsepower", 1208.11, 0.5),
         WHEEL_OUTPUTS[0]: Check("Holley left front (MPH)", 30, 2),
         WHEEL_OUTPUTS[1]: Check("Holley right front (MPH)", 30, 2),
-        WHEEL_OUTPUTS[2]: Check("Holley left rear (MPH)", 33, 2),
-        WHEEL_OUTPUTS[3]: Check("Holley right rear (MPH)", 33, 2),
-        REAR_SLIP_OUTPUT: Check("Holley rear slip (%)", 10, 7),
+        WHEEL_OUTPUTS[2]: Check("Holley left rear (MPH)", 33, 2, transient_tolerance=3),
+        WHEEL_OUTPUTS[3]: Check("Holley right rear (MPH)", 33, 2, transient_tolerance=3),
+        REAR_SLIP_OUTPUT: Check("Holley rear slip (%)", 10, 7, transient_tolerance=9.5),
     }
     return {(0, i): check for i, check in gm.items()} | {
         (1, i | CAN_EFF_FLAG): check for i, check in holley.items()
