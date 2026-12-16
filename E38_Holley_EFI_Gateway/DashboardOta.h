@@ -62,6 +62,11 @@ button:disabled{opacity:.45;cursor:default}.error{color:#ff9d9d}.ok{color:#75ddb
   <p id="status" role="status">Choose the .ino.bin file exported by Arduino IDE.</p>
 </div>
 <noscript><p>Enable JavaScript to upload firmware.</p></noscript>
+<section class="panel" aria-labelledby="bluetooth-heading">
+  <h2 id="bluetooth-heading">Bluetooth pairing</h2>
+  <p>Pairing PIN <strong>{{BLE_PIN}}</strong></p>
+  <p>Enter this PIN when your iPhone prompts you to pair with E38 Holley Gateway.</p>
+</section>
 <section class="panel" aria-labelledby="password-heading">
   <h2 id="password-heading">Dashboard password</h2>
   <p>This password also secures the gateway’s Wi-Fi. Changing it restarts the gateway.</p>
@@ -303,11 +308,11 @@ void receiveUpload(WebServer &server, const char *password)
   }
 }
 
-void begin(WebServer &server, const char *password)
+void begin(WebServer &server, const char *password, uint32_t (*bluetoothPairingCode)())
 {
   const char *headers[] = {FileSizeHeader, SettingsHeader};
   server.collectHeaders(headers, sizeof(headers) / sizeof(headers[0]));
-  server.on("/update", HTTP_GET, [&server, password]() {
+  server.on("/update", HTTP_GET, [&server, password, bluetoothPairingCode]() {
     server.sendHeader("Cache-Control", "no-store");
     if (!server.authenticate(Username, password))
     {
@@ -318,6 +323,8 @@ void begin(WebServer &server, const char *password)
     String page(FPSTR(Page));
     page.replace("{{VERSION}}", GatewayFirmware::Info.version);
     page.replace("{{BUILD}}", GatewayFirmware::Info.build);
+    const uint32_t pin = bluetoothPairingCode();
+    page.replace("{{BLE_PIN}}", pin ? String(pin) : String("Unavailable"));
     server.send(200, "text/html", page);
   });
   server.on("/update", HTTP_POST, [&server, password]() {

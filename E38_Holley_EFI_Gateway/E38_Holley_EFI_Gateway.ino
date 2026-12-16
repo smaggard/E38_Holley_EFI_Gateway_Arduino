@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include "Dashboard.h"
+#include "GatewayBluetooth.h"
 #include "RollingFuelEconomy.h"
 
 // Raspberry Pi can0 -> CAN1 (GM), can1 -> CAN2 (Holley).
@@ -1090,6 +1091,8 @@ bool pollHolley()
 void setup()
 {
   Serial.begin(115200);
+  if (xTaskCreate(GatewayBluetooth::telemetryTask, "gateway-ble", 6144, nullptr, 1, nullptr) != pdPASS)
+    Serial.println("Gateway Bluetooth task creation failed");
   restoreRollingMpg();
   if (xTaskCreate(rollingMpgSaveTask, "mpg-save", 4096, nullptr, 1, nullptr) != pdPASS)
     Serial.println("Rolling MPG save task creation failed");

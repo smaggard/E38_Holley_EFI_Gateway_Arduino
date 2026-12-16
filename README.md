@@ -82,6 +82,17 @@ Set `GATEWAY_FIRMWARE_VERSION` in `FirmwareVersion.h` before exporting a
 release binary. Versioned binaries embed the release version and compile
 time. Older binaries can appear as **Unversioned** in the file preview.
 
+### iPhone Bluetooth pairing
+
+1. Join the gateway's Wi-Fi and open **Firmware update** at
+   `http://192.168.4.1/update`. Sign in as `admin` with the current Wi-Fi
+   password and find the six-digit PIN under **Bluetooth pairing**.
+2. Select **E38 Holley Gateway** in the iPhone companion app and enter the
+   PIN when iOS prompts you. The gateway saves its PIN across restarts.
+
+Bluetooth telemetry reads and notifications require an authenticated,
+encrypted link. Firmware uploads use the password-protected Wi-Fi page.
+
 #### Passing hardware OTA test
 
 The ESP-CAN-X2 was first flashed over USB-C with firmware **1.0.0**. A

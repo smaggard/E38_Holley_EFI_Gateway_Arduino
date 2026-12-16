@@ -3,6 +3,16 @@
 Add each new release above the previous entries under a heading such as
 `## v1.0.10`. GitHub Actions uses the matching section as the release notes.
 
+## v1.0.11
+
+- Added Bluetooth Low Energy telemetry for the iPhone companion app. Reads
+  and notifications require authenticated pairing and an encrypted link.
+- The gateway generates a six-digit PIN and saves it across restarts. Sign
+  in to the **Firmware update** page as `admin` to find it under
+  **Bluetooth pairing**, then enter it in the iPhone pairing prompt.
+- Verified the ESP32-S3 build and OTA image metadata. Pairing and
+  reconnection on an iPhone are pending hardware verification.
+
 ## v1.0.10
 
 - Added distance to empty on the gateway dashboard and Holley CAN Serial 2,

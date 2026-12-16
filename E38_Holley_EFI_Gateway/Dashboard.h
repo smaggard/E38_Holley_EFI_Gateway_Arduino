@@ -328,6 +328,11 @@ void serveDashboardStatus()
   dashboardServer.send(200, "application/json", json);
 }
 
+namespace GatewayBluetooth
+{
+uint32_t pairingCode();
+}
+
 void dashboardTask(void *)
 {
   const String password = DashboardOta::loadPassword(DashboardPassword);
@@ -350,7 +355,7 @@ void dashboardTask(void *)
     dashboardServer.send_P(200, "text/html", DashboardPage);
   });
   dashboardServer.on("/api/status", HTTP_GET, serveDashboardStatus);
-  DashboardOta::begin(dashboardServer, password.c_str());
+  DashboardOta::begin(dashboardServer, password.c_str(), GatewayBluetooth::pairingCode);
   dashboardServer.begin();
   for (;;)
   {
