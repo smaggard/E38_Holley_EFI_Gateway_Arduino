@@ -12,8 +12,8 @@ controller initialization and transmit failure counts.
 CAN2 uses tighter MCP2515 receive filters and drains up to four received
 frames before trying to send. The filters retain all 13 required message
 groups and reduce unrelated matches in the Holley HP/Dominator V6 DBC from
-75 to 34. The Holley 19 ms minimum transmit interval and GM intervals are
-unchanged.
+75 to 34. See [Holley CAN input frequencies](#holley-can-input-frequencies)
+for the transmit intervals.
 
 The dashboard reports receive overflow events for each CAN2 buffer and
 stale events for each engine input since boot. Multiple drops between
@@ -115,6 +115,25 @@ big-endian IEEE 754 float. Byte offsets are zero-based.
 | `0x3F1` | Outside air (°F) | `0x1E212001` | (Byte 7 × 0.5 − 40) × 1.8 + 32 |
 | `0x1E5` | Steering wheel angle (degrees) | `0x1E216001` | Signed big-endian bytes 1–2 ÷ 16, when byte 0 bit 7 is clear |
 
+### Holley CAN input frequencies
+
+| Input | CAN Serial 1 signal | Send rate | CAN Serial 2 signal | Send rate |
+|---|---|---:|---|---:|
+| #1 | Fuel level | ~50 Hz | Left front wheel speed | ~50 Hz |
+| #2 | A/C request | ~50 Hz | Right front wheel speed | ~50 Hz |
+| #3 | A/C high-side pressure | ~50 Hz | Left rear wheel speed | ~50 Hz |
+| #4 | Reduced power | ~50 Hz | Right rear wheel speed | ~50 Hz |
+| #5 | Outside air temperature | ~50 Hz | Rear wheel slip | ~50 Hz |
+| #6 | Steering wheel angle | ~50 Hz | Rolling 300-mile MPG | 10 Hz |
+| #7 | Estimated crank torque | ~50 Hz | Distance to empty | 10 Hz |
+| #8 | Estimated crank horsepower | ~50 Hz | Unassigned | — |
+
+The ~50 Hz outputs have a **19 ms minimum interval** between transmit
+attempts for each CAN ID. Rolling MPG and distance to empty use a **100 ms
+minimum interval** and recalculate **once per second**. The gateway repeats
+the latest valid result between calculations. Check the spacing between
+frames with the same CAN ID to measure an individual channel.
+
 ### Holley CAN I/O steering input
 
 Select CAN I/O Module, Input #6, and CAN Serial 1 in the Holley I/O ICF.
@@ -126,15 +145,10 @@ existing CAN Serial 1 input assignments.
 GM GMW8762 (March 2011), pages 178–179 and 240, defines this signal.
 It is broadcast on the GM bus by the platform's EPS, steering angle sensor,
 or EBCM, depending on the vehicle. An E38-only bench may have no sender.
-Counterclockwise is positive. The gateway forwards each valid frame it
-receives, nominally 100 Hz, and skips invalid or truncated frames. If valid
-frames stop, the dashboard ages the previous reading.
-
-The six GM-derived Holley outputs (fuel level, reduced power, A/C command,
-A/C pressure, outside air, and steering angle) each target approximately 50 Hz. The gateway can repeat the latest valid
-value after a minimum 19 ms interval until it goes stale.
-Measure spacing between frames with the same CAN ID to check each channel.
-The GM-side transmit intervals are unchanged.
+Counterclockwise is positive. The GM sender broadcasts nominally at 100 Hz.
+The gateway queues the latest valid angle for Holley at the rate listed above
+and skips invalid or truncated frames. If valid frames stop, the dashboard
+ages the previous reading.
 
 An earlier 300-second hardware run with the 20 ms setting recorded one
 CAN2 transmit timeout.
@@ -211,8 +225,8 @@ losses as signed torque. AFR and Flex Fuel are optional during fuel cut.
 Missing fuel flow or zero engine RPM stops publication.
 Incoming Holley status bytes 1–20 and 32 are rejected. Other status codes
 are accepted, with the normal frame length, range, and freshness checks.
-Each Holley output CAN ID has a minimum 19 ms interval between transmit
-attempts. If multiple updates arrive before the next attempt, the gateway
+The torque and horsepower CAN IDs each have a minimum 19 ms interval
+between transmit attempts. If multiple updates arrive before the next attempt, the gateway
 keeps the latest. These estimates are for display and logging. The dashboard also shows
 calculated airflow and measured post-rotor MAT. MAT is independent of the
 estimate.
