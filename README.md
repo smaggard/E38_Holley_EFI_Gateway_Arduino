@@ -181,6 +181,12 @@ saved 10-mile history when upgrading from v1.0.8.
 A valid average is sent once per second to Holley CAN Serial 2, Input #6
 (`0x1E216002`), as a 4-byte big-endian float in MPG.
 
+Distance to empty is sent once per second to Holley CAN Serial 2, Input #7
+(`0x1E21A002`), as a 4-byte big-endian float in miles. It uses the GM ECU
+fuel level from `0x4D1`, a 26-gallon tank, and rolling MPG. The estimate
+subtracts 20 miles for reserve and floors the result at zero. Output
+requires a valid rolling MPG and a fresh GM fuel-level frame.
+
 ## Holley airflow and crank power estimates
 
 The gateway reads HP/Dominator V6 CAN telemetry for RPM, measured average AFR,
@@ -362,6 +368,19 @@ Keep the Pi powered. At the second prompt, turn the gateway back on.
 The test checks that the saved average returns before it sends any more
 wheel or fuel messages.
 
+
+### Distance-to-empty test
+
+On the isolated SocketCAN bench, run:
+
+```bash
+python3 gateway_mpg_bench.py --distance-to-empty
+```
+
+The Pi reads rolling MPG from Holley Input #6, sends simulated GM ECU
+fuel levels, and checks the resulting miles on Input #7. It verifies the
+20-mile reserve, zero miles inside the reserve, and output expiry when
+the GM fuel-level frames stop.
 
 ### v1.0.8 rolling MPG validation
 

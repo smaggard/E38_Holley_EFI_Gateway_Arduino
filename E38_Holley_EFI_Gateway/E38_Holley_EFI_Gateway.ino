@@ -52,6 +52,7 @@ constexpr unsigned long HolleyLeftRearSpeed = 0x1E20A002UL;   // CAN Serial 2, I
 constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, Input #4
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
 constexpr unsigned long HolleyRollingMpg = 0x1E216002UL;    // CAN Serial 2, Input #6, mpg
+constexpr unsigned long HolleyDistanceToEmpty = 0x1E21A002UL; // CAN Serial 2, Input #7, miles
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
@@ -97,6 +98,8 @@ CanSample fuelEconomy;
 constexpr float GasolineSpecificGravity = 0.750f;
 CanSample converterSlip, converterPressure, transmissionTemperature, holleyGearSample;
 CanSample inputShaftSpeed;
+CanSample gmFuelLevelPercent;
+constexpr uint32_t GmFuelLevelMaxAgeMs = 1500;
 CanSample gmAcIndicator, gmAcHighSideKpa;
 CanSample gmSteeringAngle, gmSteeringRate;
 uint32_t gearChangedAt = 0;
@@ -204,7 +207,7 @@ struct HolleyOutput
 };
 
 HolleyOutput holleyOutputs[] = {
-  {HolleyFuelLevel, 0, 1500000},
+  {HolleyFuelLevel, 0, GmFuelLevelMaxAgeMs * 1000},
   {HolleyReducedPower, 1, 1500000},
   {HolleyAcKick, 2, 500000},
   {HolleyAcPressure, 3, 750000},
@@ -217,7 +220,8 @@ HolleyOutput holleyOutputs[] = {
   {HolleyLeftRearSpeed, DashboardLeftRearSpeed},
   {HolleyRightRearSpeed, DashboardRightRearSpeed},
   {HolleyRearWheelSlip, DashboardRearWheelSlip},
-  {HolleyRollingMpg, DashboardRollingMpgOutput}
+  {HolleyRollingMpg, DashboardRollingMpgOutput},
+  {HolleyDistanceToEmpty, DashboardDistanceToEmpty}
 };
 
 void queueHolleyFloat(unsigned long id, float value)
@@ -570,7 +574,8 @@ void translateGmFrame(const twai_message_t &frame)
     case GmEngineStatus5:
       if (length >= 6)
       {
-        queueHolleyFloat(HolleyFuelLevel, data[5] * 0.392157);
+        gmFuelLevelPercent = {data[5] * (100.0f / 255.0f), millis(), true};
+        queueHolleyFloat(HolleyFuelLevel, gmFuelLevelPercent.value);
         queueHolleyFloat(HolleyReducedPower, (data[3] >> 7) & 1);
       }
       break;
@@ -838,6 +843,20 @@ void updateRollingMpg(uint32_t now)
     queueHolleyFloat(HolleyRollingMpg, mpg);
   else
     discardHolleyOutput(HolleyRollingMpg);
+
+  if (valid && gmFuelLevelPercent.fresh(now, GmFuelLevelMaxAgeMs))
+  {
+    constexpr float tankGallons = 26.0f;
+    constexpr float reserveMiles = 20.0f;
+    const float gallonsRemaining = gmFuelLevelPercent.value * (tankGallons / 100.0f);
+    const float rangeMiles = std::fmax(0.0f, gallonsRemaining * mpg - reserveMiles);
+    if (std::isfinite(rangeMiles))
+      queueHolleyFloat(HolleyDistanceToEmpty, rangeMiles);
+    else
+      discardHolleyOutput(HolleyDistanceToEmpty);
+  }
+  else
+    discardHolleyOutput(HolleyDistanceToEmpty);
 
   portENTER_CRITICAL(&rollingMpgLock);
   const bool saved = rollingMpgRevision == rollingMpgSavedRevision;

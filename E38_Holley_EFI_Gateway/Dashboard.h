@@ -42,6 +42,7 @@ enum DashboardPowerReading
   DashboardInstantMpg,
   DashboardRollingMpg,
   DashboardRollingMpgOutput,
+  DashboardDistanceToEmpty,
   DashboardReadingCount
 };
 
@@ -147,6 +148,7 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <tbody id="fuelEconomy"></tbody></table></div>
 <p>The rolling average starts after 5 miles and uses up to the latest 300 miles of front-wheel distance
 and fuel used, including fuel at idle. The gateway saves new data about once a minute and restores it at startup.</p>
+<p>Distance to empty uses the GM fuel level, a 26-gallon tank, and rolling MPG. It leaves a 20-mile reserve.</p>
 <h2>Holley telemetry inputs</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN ID group</th>
 <th>Received bytes</th><th>Age</th><th>Frames</th><th>Input status</th></tr></thead>
@@ -194,7 +196,8 @@ const labels=[
  ['Rear wheel slip','%','0x1E212002'],
  ['Instant MPG','mpg','0x1E041000'],
  ['Rolling 300-mile MPG','mpg',''],
- ['Rolling MPG sent to Holley','mpg','0x1E216002']];
+ ['Rolling MPG sent to Holley','mpg','0x1E216002'],
+ ['Distance to empty (20 mi reserve)','mi','0x1E21A002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -203,7 +206,7 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i===11||i===12||(i>=23&&i<28)||i===30)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12||(i>=23&&i<28)||i>=30)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  const telemetry=i===9||(i>=13&&i<23)||i===28;
  const freshnessLimit=i===21?1500:i===28?1000:i>=29?3000:i>=13?500:3000;
@@ -217,6 +220,10 @@ function row(r,i){
   else result=r.data.length===8?'Valid (status '+r.data[7]+')':'Valid';
  }
  if(i===28&&r.age>freshnessLimit)value='—';
+ if(i===31&&seen&&r.age>freshnessLimit){
+  value='—';
+  result='Waiting for fuel level and rolling MPG';
+ }
  if(i===29){
   result=r.result===0?'Calculated':'Waiting for 5 miles and fuel use';
   if(r.result!==0)value='—';

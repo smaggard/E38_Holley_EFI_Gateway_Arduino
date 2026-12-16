@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Verify the 300-mile MPG, warm-up and flash restore on an isolated Pi bench."""
+"""Verify the 300-mile MPG, flash restore and distance to empty on an isolated Pi bench."""
 
 import argparse
-import json
 import math
 import socket
 import struct
@@ -30,19 +29,21 @@ POUNDS_PER_GALLON = 0.750 * 8.3454
 WHEEL_PERIOD = 0.010
 STATUS_INTERVAL = 1.25
 ROLLING_MPG_ID = 0x1E216002
+DISTANCE_TO_EMPTY_ID = 0x1E21A002
+GM_FUEL_LEVEL_ID = 0x4D1
 FLASH_SETTLE_SECONDS = 65.0
 
 
-def configure_mpg_receiver(holley):
+def configure_receiver(holley, input_id):
     sol_can_raw = getattr(socket, "SOL_CAN_RAW", 101)
     can_raw_filter = getattr(socket, "CAN_RAW_FILTER", 1)
-    can_id = ROLLING_MPG_ID | CAN_EFF_FLAG
+    can_id = input_id | CAN_EFF_FLAG
     # CAN_ERR_FLAG in a SocketCAN mask selects the error-frame receive list.
     mask = CAN_ID_MASK | CAN_EFF_FLAG | getattr(socket, "CAN_RTR_FLAG", 0x40000000)
     holley.setsockopt(sol_can_raw, can_raw_filter, struct.pack("=II", can_id, mask))
 
 
-def read_mpg(holley, timeout):
+def read_holley_float(holley, input_id, timeout):
     # Discard frames buffered during the previous drive or power transition.
     holley.setblocking(False)
     while True:
@@ -56,12 +57,12 @@ def read_mpg(holley, timeout):
     except TimeoutError:
         return None
     can_id, length, payload = CAN_FRAME.unpack(frame)
-    if can_id != (ROLLING_MPG_ID | CAN_EFF_FLAG) or length != 4:
-        raise RuntimeError("Unexpected rolling MPG CAN frame.")
-    mpg = struct.unpack(">f", payload[:4])[0]
-    if not math.isfinite(mpg) or mpg <= 0:
-        raise RuntimeError(f"Invalid rolling MPG value: {mpg}")
-    return mpg
+    if can_id != (input_id | CAN_EFF_FLAG) or length != 4:
+        raise RuntimeError(f"Unexpected frame on Holley CAN ID 0x{input_id:08X}.")
+    value = struct.unpack(">f", payload[:4])[0]
+    if not math.isfinite(value) or value < 0 or (input_id == ROLLING_MPG_ID and value == 0):
+        raise RuntimeError(f"Invalid value on Holley CAN ID 0x{input_id:08X}: {value}")
+    return value
 
 
 def drive(gm, holley, miles, mpg):
@@ -96,7 +97,7 @@ def drive(gm, holley, miles, mpg):
 
 
 def check_window(holley, expected):
-    measured = read_mpg(holley, 4.0)
+    measured = read_holley_float(holley, ROLLING_MPG_ID, 4.0)
     if measured is None:
         raise RuntimeError("No rolling MPG received on Holley CAN ID 0x1E216002.")
     if not math.isclose(measured, expected, rel_tol=0.03):
@@ -105,22 +106,63 @@ def check_window(holley, expected):
     return measured
 
 
+def check_distance_to_empty(gm, holley):
+    print("Building a valid rolling MPG reference", flush=True)
+    drive(gm, holley, 5.8, 30.0)
+    time.sleep(STATUS_INTERVAL)
+    mpg = read_holley_float(holley, ROLLING_MPG_ID, 4.0)
+    if mpg is None or mpg * 26 <= 40:
+        raise RuntimeError("A valid rolling MPG with more than 40 miles of full-tank range is required.")
+
+    print(f"Using {mpg:.2f} MPG from Holley CAN Input #6", flush=True)
+    configure_receiver(holley, DISTANCE_TO_EMPTY_ID)
+    # Choose a nonzero fuel level with less than 20 miles of unreserved range.
+    low = int(10.0 * 255 / (mpg * 26))
+    levels = [("Full tank", 255), ("Half tank", 128)]
+    if low:
+        levels.append(("Below reserve", low))
+    levels.append(("Empty", 0))
+    for label, raw_level in levels:
+        payload = bytes([0, 0, 0, 0, 0, raw_level, 0, 0])
+        frame = frame_bytes(GM_FUEL_LEVEL_ID, payload)
+        # Keep the level fresh across a one-second gateway publish interval.
+        for _ in range(20):
+            gm.send(frame)
+            time.sleep(0.1)
+
+        measured = read_holley_float(holley, DISTANCE_TO_EMPTY_ID, 1.35)
+        expected = max(0.0, 26.0 * raw_level / 255.0 * mpg - 20.0)
+        if measured is None:
+            raise RuntimeError("No distance-to-empty frame on Holley CAN Input #7 (0x1E21A002).")
+        if not math.isclose(measured, expected, rel_tol=0, abs_tol=0.10):
+            raise RuntimeError(f"{label}: expected {expected:.2f} mi, received {measured:.2f} mi.")
+        print(f"PASS Input #7 {label}: {measured:.2f} mi (expected {expected:.2f})", flush=True)
+
+    time.sleep(2.75)
+    if read_holley_float(holley, DISTANCE_TO_EMPTY_ID, 2.0) is not None:
+        raise RuntimeError("Distance to empty continued transmitting after GM fuel level expired.")
+    print("PASS Input #7 stops when GM fuel level expires", flush=True)
+
+
 def run(args):
     with socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as gm, \
          socket.socket(AF_CAN, socket.SOCK_RAW, CAN_RAW) as holley:
         gm.bind((args.gm,))
         holley.bind((args.holley,))
-        configure_mpg_receiver(holley)
+        configure_receiver(holley, ROLLING_MPG_ID)
+        if args.distance_to_empty:
+            check_distance_to_empty(gm, holley)
+            return
         print("Checking rolling MPG replies on Holley CAN", flush=True)
         drive(gm, holley, 3.0, 30.0)
-        if args.fresh_history and read_mpg(holley, 3.0) is not None:
+        if args.fresh_history and read_holley_float(holley, ROLLING_MPG_ID, 3.0) is not None:
             raise RuntimeError("Rolling MPG appeared before five miles on an empty history.")
         time.sleep(STATUS_INTERVAL)
         drive(gm, holley, 2.8, 30.0)
         if args.fresh_history:
             check_window(holley, 30.0)
             print("PASS rolling MPG became available after five miles", flush=True)
-        elif read_mpg(holley, 4.0) is None:
+        elif read_holley_float(holley, ROLLING_MPG_ID, 4.0) is None:
             raise RuntimeError("No rolling MPG frames after five miles. Check the test firmware and CAN wiring.")
         time.sleep(STATUS_INTERVAL)
         for miles, stimulus_mpg, expected, label in (
@@ -138,10 +180,10 @@ def run(args):
         saved = check_window(holley, 15.0)
 
         input("Turn the gateway off, then press Enter while it is still off. ")
-        if read_mpg(holley, 3.0) is not None:
+        if read_holley_float(holley, ROLLING_MPG_ID, 3.0) is not None:
             raise RuntimeError("Rolling MPG was still transmitting with the gateway expected to be off.")
         input("Turn the gateway back on, then press Enter. ")
-        restored = read_mpg(holley, 20.0)
+        restored = read_holley_float(holley, ROLLING_MPG_ID, 20.0)
         if restored is None:
             raise RuntimeError("No rolling MPG received after power returned.")
         if not math.isclose(restored, saved, rel_tol=0, abs_tol=0.02):
@@ -153,7 +195,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gm", default="can0", help="GM SocketCAN interface (default: can0)")
     parser.add_argument("--holley", default="can1", help="Holley SocketCAN interface (default: can1)")
-    parser.add_argument("--fresh-history", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--distance-to-empty", action="store_true",
+                      help="check the 20-mile reserve and Holley CAN Input #7")
+    mode.add_argument("--fresh-history", action="store_true",
                         help="verify the five-mile threshold on a gateway with empty MPG history")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
@@ -163,7 +208,7 @@ def main():
     try:
         run(args)
     except (OSError, RuntimeError, ValueError, EOFError) as error:
-        print(f"FAIL rolling MPG bench: {error}", file=sys.stderr)
+        print(f"FAIL MPG bench: {error}", file=sys.stderr)
         return 1
     return 0
 
