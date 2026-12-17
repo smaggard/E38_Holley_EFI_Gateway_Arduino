@@ -318,7 +318,7 @@ and timestamp scales have not been verified.
 
 ## Raspberry Pi bench tester
 
-Run [gateway_can_bench.py](gateway_can_bench.py) with Python 3.9+ on an
+From the repository root, run [gateway_can_bench.py](bench/gateway_can_bench.py) with Python 3.9+ on an
 isolated, terminated SocketCAN bench. Connect Pi `can0` at 500 kbps to
 gateway CAN1 (GM) and Pi `can1` at 1 Mbps to gateway CAN2 (Holley). Bring
 both Pi interfaces up before running the script. The Pi simulates the
@@ -326,13 +326,13 @@ GM and Holley messages, so leave the vehicle network and Holley ECU
 disconnected during this test.
 
 ```bash
-python3 gateway_can_bench.py --seconds 6
+python3 bench/gateway_can_bench.py --seconds 6
 ```
 
 Run the full regression suite with:
 
 ```bash
-python3 gateway_can_bench.py --all-tests
+python3 bench/gateway_can_bench.py --all-tests
 ```
 
 The full run takes about 3½ minutes by default. It runs the 30-second steady
@@ -360,7 +360,7 @@ signed torque during fuel cut. Use v1.0.6 or the matching test firmware.
 Run the 112629 replay on its own:
 
 ```bash
-python3 gateway_can_bench.py --scenario log-replay
+python3 bench/gateway_can_bench.py --scenario log-replay
 ```
 
 In the Flask app, choose **112629 fuel cut and flat spot**. The replay also
@@ -378,7 +378,7 @@ Flash firmware with rolling MPG CAN output, then run the test on the
 isolated SocketCAN bench:
 
 ```bash
-python3 gateway_mpg_bench.py
+python3 bench/gateway_mpg_bench.py
 ```
 
 The Pi sends GM traffic on `can0` and Holley traffic on `can1` by default.
@@ -400,7 +400,7 @@ wheel or fuel messages.
 On the isolated SocketCAN bench, run:
 
 ```bash
-python3 gateway_mpg_bench.py --distance-to-empty
+python3 bench/gateway_mpg_bench.py --distance-to-empty
 ```
 
 The Pi reads rolling MPG from Holley Input #6, sends simulated GM ECU
@@ -473,7 +473,7 @@ Each GM wheel frame carries both sensors on one axle. The invalid and reset
 tests change only the left rear sensor record. The dropout tests first stop
 the rear axle frame alone, then stop wheel frames from both axles while
 leaving other GM traffic active. The low-speed slip cases allow for pulse quantization in the 250 ms wheel window.
-Run them with `python3 gateway_can_bench.py --scenario rear-slip` on a gateway
+Run them with `python3 bench/gateway_can_bench.py --scenario rear-slip` on a gateway
 running v1.0.7 or the matching low-speed rear-slip test firmware.
 
 The tester checks the payload and receive rate of each of the 18 gateway
@@ -496,8 +496,8 @@ default interface names.
 If the tester reports unexpected frames, compare two source rates:
 
 ```bash
-python3 gateway_can_bench.py --seconds 30 --stimulus-hz 10
-python3 gateway_can_bench.py --seconds 30 --stimulus-hz 5
+python3 bench/gateway_can_bench.py --seconds 30 --stimulus-hz 10
+python3 bench/gateway_can_bench.py --seconds 30 --stimulus-hz 5
 ```
 
 This varies only the simulated non-wheel input rate. The wheel stimulus
@@ -509,7 +509,7 @@ common unexpected payloads.
 ### Horsepower and torque calculation regression
 
 ```bash
-python3 gateway_can_bench.py --scenario estimator-load
+python3 bench/gateway_can_bench.py --scenario estimator-load
 ```
 
 In Flask, select **Horsepower and torque calculations**. The regression
@@ -529,7 +529,7 @@ engine RPM, the taper approaching baro, and expired or invalid GM inputs.
 ### Power steering load regression
 
 ```bash
-python3 gateway_can_bench.py --scenario steering-load
+python3 bench/gateway_can_bench.py --scenario steering-load
 ```
 
 In Flask, select **Power steering load**. The bench compares a stationary
@@ -540,7 +540,7 @@ that invalid or expired steering data does not reduce the estimate.
 ### Holley status and recovery
 
 ```bash
-python3 gateway_can_bench.py --scenario status
+python3 bench/gateway_can_bench.py --scenario status
 ```
 
 This 25.25-second run varies the status byte of Holley Flex Fuel Input #2
@@ -558,8 +558,8 @@ Both focused tests passed on the Raspberry Pi with the firmware that keeps
 rear slip publishing during low speed and wheel-data loss.
 
 ```bash
-python3 gateway_can_bench.py --scenario rear-slip
-python3 gateway_can_bench.py --scenario wheel-faults
+python3 bench/gateway_can_bench.py --scenario rear-slip
+python3 bench/gateway_can_bench.py --scenario wheel-faults
 ```
 
 - **Rear slip** continued publishing 0% at standstill and below the 5 MPH
@@ -615,7 +615,7 @@ throughout the run.
 ### Locked-shift torque ratio hold
 
 ```bash
-python3 gateway_can_bench.py --scenario transmission
+python3 bench/gateway_can_bench.py --scenario transmission
 ```
 
 The current transmission scenario takes 15.25 seconds by default. It finishes
@@ -635,7 +635,7 @@ the hold, then restored the valid third-gear ratio within the test's
 ### Passing transmission bench run
 
 ```bash
-python3 gateway_can_bench.py --scenario transmission
+python3 bench/gateway_can_bench.py --scenario transmission
 ```
 
 The 13.25-second Raspberry Pi run passed all 27 checks at 10 Hz non-wheel
@@ -683,12 +683,12 @@ MPG test pauses, follow the power instructions in the browser and confirm
 each step. Leave the Pi powered. The Pi reads both measurements directly
 on the isolated CAN bench.
 
-On the Pi, from the directory containing `gateway_can_web.py`:
+On the Pi, run these commands from the repository root:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-web.txt
-.venv/bin/python gateway_can_web.py
+.venv/bin/python -m pip install -r bench/requirements-web.txt
+.venv/bin/python bench/gateway_can_web.py
 ```
 
 The app listens on `0.0.0.0:8000` on every launch. From another computer on
