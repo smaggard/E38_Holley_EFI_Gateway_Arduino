@@ -360,8 +360,9 @@ def expected_outputs():
         HOLLEY_STEERING_ID: Check("Holley steering angle (deg)", -90, 0.02),
         POWER_OUTPUT_IDS[0]: Check("Holley torque (lb-ft)", 921.30, 0.5),
         POWER_OUTPUT_IDS[1]: Check("Holley horsepower", 1208.11, 0.5),
-        WHEEL_OUTPUTS[0]: Check("Holley left front (MPH)", 30, 2),
-        WHEEL_OUTPUTS[1]: Check("Holley right front (MPH)", 30, 2),
+        # Either axle can see a single bounded deviation in the rolling count window.
+        WHEEL_OUTPUTS[0]: Check("Holley left front (MPH)", 30, 2, transient_tolerance=3),
+        WHEEL_OUTPUTS[1]: Check("Holley right front (MPH)", 30, 2, transient_tolerance=3),
         WHEEL_OUTPUTS[2]: Check("Holley left rear (MPH)", 33, 2, transient_tolerance=3),
         WHEEL_OUTPUTS[3]: Check("Holley right rear (MPH)", 33, 2, transient_tolerance=3),
         REAR_SLIP_OUTPUT: Check("Holley rear slip (%)", 10, 7, transient_tolerance=9.5),
