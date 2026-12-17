@@ -3,6 +3,18 @@
 Add each new release above the previous entries under a heading such as
 `## v1.0.10`. GitHub Actions uses the matching section as the release notes.
 
+## v1.0.12
+
+- Split the firmware into separate Arduino source files for CAN I/O,
+  transmission, wheel speed and slip, fuel economy, power estimation,
+  the dashboard, and Bluetooth. The main sketch handles startup and
+  loop scheduling.
+- Retained the GM transmit intervals and the 19 ms minimum spacing for
+  the Holley outputs that run at approximately 50 Hz.
+- The 30-second Raspberry Pi steady run at 10 Hz stimulus passed all 17
+  output checks using the normal tolerances. See the
+  [bench results](https://github.com/smaggard/E38_Holley_EFI_Gateway_Arduino/blob/main/bench/README.md#firmware-module-refactor-30-second-bench-run).
+
 ## v1.0.11
 
 - Added Bluetooth Low Energy telemetry for the iPhone companion app. Reads
