@@ -360,6 +360,30 @@ checks at 10 Hz non-wheel stimulus, after a 1.25-second warm-up.
 | GM `0x77F` diagnostics | 1.0 Hz | 59 / 59 |
 | All 13 Holley outputs | 50.8 Hz per ID | Every checked frame matched its tolerance |
 
+### Firmware module refactor 30-second bench run
+
+The Raspberry Pi steady test passed all 17 output checks on the v1.0.11
+firmware refactor. The run used 10 Hz non-wheel stimulus and a 1.25-second
+warm-up. All received frames matched their normal payload or value
+tolerance, including the four wheel speeds and rear slip. The bench's
+isolated-deviation allowance was unused.
+
+```bash
+python3 bench/gateway_can_bench.py --seconds 30 --stimulus-hz 10
+```
+
+| Output | Median receive gap | Mean receive rate | Matching frames |
+|---|---:|---:|---:|
+| GM `0x0F9` shaft speed and torque ratio | 12.5 ms | 80.0 Hz | 2,300 / 2,300 |
+| GM `0x1F5` gear and converter | 25.1 ms | 39.6 Hz | 1,139 / 1,139 |
+| GM `0x4C9` transmission temperature | 500.0 ms | 2.0 Hz | 58 / 58 |
+| GM `0x77F` diagnostics | 1,000.0 ms | 1.0 Hz | 28 / 28 |
+| All 13 Holley outputs | 19.8–19.9 ms | 50.6 Hz per ID | Every frame matched |
+
+The firmware retains the GM timing and 19 ms minimum spacing for the Holley
+outputs checked in this run. The final wheel readings were 29.75 MPH front
+and 32.92 MPH rear, with 10.68% rear slip.
+
 ## Raspberry Pi browser bench
 
 The Flask app runs the command-line bench tests and displays pass and fail
