@@ -112,7 +112,8 @@ const labels=[
  ['Instant MPG','mpg','0x1E041000'],
  ['Rolling 300-mile MPG','mpg',''],
  ['Rolling MPG sent to Holley','mpg','0x1E216002'],
- ['Distance to empty (20 mi reserve)','mi','0x1E21A002']];
+ ['Distance to empty (20 mi reserve)','mi','0x1E21A002'],
+ ['Estimated crank torque','N·m','0x1E21E002']];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -164,8 +165,9 @@ async function refresh(){
   const powerInputNames=['RPM','AFR','fuel flow','MAP','barometric pressure','ethanol'];
   document.getElementById('powerStaleEvents').textContent='Stale input events since boot · '+
    powerInputNames.map((name,i)=>name+' '+s.powerStaleEvents[i]).join(' · ');
-  document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('');
-  document.getElementById('fuelEconomy').innerHTML=s.readings.slice(28).map((r,i)=>row(r,i+28)).join('');
+  document.getElementById('estimates').innerHTML=s.readings.slice(9,13).map((r,i)=>row(r,i+9)).join('')+
+   row(s.readings[32],32);
+  document.getElementById('fuelEconomy').innerHTML=s.readings.slice(28,32).map((r,i)=>row(r,i+28)).join('');
   document.getElementById('estimateInputs').innerHTML=s.readings.slice(13,23).map((r,i)=>row(r,i+13)).join('');
   document.getElementById('stats').textContent='CAN2 completed '+s.ok+' · pending timeouts '+s.pending+
    ' · no buffer '+s.noBuffer+' · other errors '+s.other+' · TEC '+s.tec+' · EFLG 0x'+

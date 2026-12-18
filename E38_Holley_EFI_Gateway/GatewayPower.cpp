@@ -87,6 +87,7 @@ void publishPowerEstimate(uint32_t now)
   {
     // Drop queued estimates if a source goes invalid before they are sent.
     discardHolleyOutput(HolleyEstimatedTorque);
+    discardHolleyOutput(HolleyEstimatedTorqueNm);
     discardHolleyOutput(HolleyEstimatedPower);
     setPowerPublicationState(state);
     return;
@@ -131,5 +132,11 @@ void publishPowerEstimate(uint32_t now)
   recordParameter(DashboardAirflow, airflow, nullptr, 0, 0);
   queueHolleyFloat(HolleyEstimatedTorque, engineTorque);
   queueHolleyFloat(HolleyEstimatedPower, std::fmax(0.0f, netEngineHp));
+  // Use the same signed torque estimate for both unit systems.
+  const float engineTorqueNm = engineTorque / lbFtPerNewtonMeter;
+  if (std::isfinite(engineTorqueNm))
+    queueHolleyFloat(HolleyEstimatedTorqueNm, engineTorqueNm);
+  else
+    discardHolleyOutput(HolleyEstimatedTorqueNm);
   setPowerPublicationState(PowerPublicationState::Sending);
 }

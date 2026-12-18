@@ -41,6 +41,7 @@ enum DashboardPowerReading
   DashboardRollingMpg,
   DashboardRollingMpgOutput,
   DashboardDistanceToEmpty,
+  DashboardEstimatedTorqueNm,
   DashboardReadingCount
 };
 

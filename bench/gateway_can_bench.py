@@ -38,6 +38,8 @@ BARO_ID = 0x1E081000
 FLEX_FUEL_ID = 0x1E4AD000
 FLEX_FUEL_PERCENT = 80
 POWER_OUTPUT_IDS = (0x1E21A001, 0x1E21E001)
+TORQUE_NM_OUTPUT_ID = 0x1E21E002
+NEWTON_METERS_PER_LB_FT = 1.3558179483
 STATUS_SETTLE_SECONDS = 0.8
 PHASE_MIN_SECONDS = 2.0
 LOG_REPLAY_MIN_PHASE_SECONDS = 6.0
@@ -755,7 +757,15 @@ def estimator_load_phases(checks):
                 inputs[holley_key(FLEX_FUEL_ID)] = None
         expected = {torque: (lbft, 0.10), power: (hp, 0.05 if hp else 0),
                     indicator: (command, 0.001), pressure: (pressure_psi, 0.02)}
-        phases.append(Phase(label, inputs, phase_checks(checks, expected), STATUS_SETTLE_SECONDS))
+        phase_outputs = phase_checks(checks, expected)
+        # Check signed N·m independently against the same reference torque.
+        phase_outputs[holley_key(TORQUE_NM_OUTPUT_ID)] = Check(
+            "Holley torque (N·m)",
+            None if lbft is None else lbft * NEWTON_METERS_PER_LB_FT,
+            0.10 * NEWTON_METERS_PER_LB_FT,
+            expect_silence=lbft is None,
+        )
+        phases.append(Phase(label, inputs, phase_outputs, STATUS_SETTLE_SECONDS))
     return phases
 
 

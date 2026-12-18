@@ -134,7 +134,7 @@ big-endian IEEE 754 float. Byte offsets are zero-based.
 | #5 | Outside air temperature | ~50 Hz | Rear wheel slip | ~50 Hz |
 | #6 | Steering wheel angle | ~50 Hz | Rolling 300-mile MPG | 10 Hz |
 | #7 | Estimated crank torque | ~50 Hz | Distance to empty | 10 Hz |
-| #8 | Estimated crank horsepower | ~50 Hz | Unassigned | — |
+| #8 | Estimated crank horsepower | ~50 Hz | Estimated crank torque (N·m) | ~50 Hz |
 
 The ~50 Hz outputs have a **19 ms minimum interval** between transmit
 attempts for each CAN ID. Rolling MPG and distance to empty use a **100 ms
@@ -222,6 +222,7 @@ by mass. Airflow is based on the resulting fuel mass flow and measured lambda.
 | Estimated value | Holley CAN I/O channel | Extended frame ID |
 |---|---|---|
 | Crank torque (lb-ft) | CAN Serial 1, Input #7 | `0x1E21A001` |
+| Crank torque (N·m) | CAN Serial 2, Input #8 | `0x1E21E002` |
 | Crank horsepower (hp) | CAN Serial 1, Input #8 | `0x1E21E001` |
 
 Select the two free channels in the Holley I/O ICF. The gateway sends

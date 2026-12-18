@@ -170,7 +170,8 @@ HolleyOutput holleyOutputs[] = {
   {HolleyRollingMpg, DashboardRollingMpgOutput, HolleyFuelEconomyRepeatTimeoutUs,
    HolleyFuelEconomySendIntervalUs},
   {HolleyDistanceToEmpty, DashboardDistanceToEmpty, HolleyFuelEconomyRepeatTimeoutUs,
-   HolleyFuelEconomySendIntervalUs}
+   HolleyFuelEconomySendIntervalUs},
+  {HolleyEstimatedTorqueNm, DashboardEstimatedTorqueNm}
 };
 
 void queueHolleyFloat(unsigned long id, float value)

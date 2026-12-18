@@ -47,7 +47,8 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 
 The `log-replay`, `estimator-load`, and `steering-load` scenarios use the
 v1.0.6 estimator behavior, including the nominal alternator correction and
-signed torque during fuel cut. Use v1.0.6 or the matching test firmware.
+signed torque during fuel cut. The `estimator-load` scenario also requires
+firmware that publishes N·m on Holley CAN Serial 2, Input #8.
 
 Run the 112629 replay on its own:
 
@@ -204,7 +205,10 @@ common unexpected payloads.
 python3 bench/gateway_can_bench.py --scenario estimator-load
 ```
 
-In Flask, select **Horsepower and torque calculations**. The regression
+The scenario checks Input #8 (`0x1E21E002`) at approximately 50 Hz
+(47–54 Hz accepted), validates positive and negative N·m against the reference
+torque, and checks for silence when fuel flow expires. In Flask, select
+**Horsepower and torque calculations**. The regression
 compares signed torque and horsepower for the original boost vector and
 for below-baro operation. It exercises A/C command, high-side pressure,
 engine RPM, the taper approaching baro, and expired or invalid GM inputs.

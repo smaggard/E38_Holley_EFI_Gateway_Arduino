@@ -34,6 +34,7 @@ constexpr unsigned long HolleyRightRearSpeed = 0x1E20E002UL;  // CAN Serial 2, I
 constexpr unsigned long HolleyRearWheelSlip = 0x1E212002UL; // CAN Serial 2, Input #5, %
 constexpr unsigned long HolleyRollingMpg = 0x1E216002UL;    // CAN Serial 2, Input #6, mpg
 constexpr unsigned long HolleyDistanceToEmpty = 0x1E21A002UL; // CAN Serial 2, Input #7, miles
+constexpr unsigned long HolleyEstimatedTorqueNm = 0x1E21E002UL; // CAN Serial 2, Input #8, N·m
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
