@@ -222,6 +222,22 @@ engine RPM, the taper approaching baro, and expired or invalid GM inputs.
 | Atmospheric MAP, A/C on | 59.30 lb-ft | 18.86 hp |
 | Vacuum with gross power below pumping loss | −21.79 lb-ft | 0 hp |
 
+#### Input #8 torque in N·m bench results
+
+The Raspberry Pi passed the 29.25-second `estimator-load` run at 10 Hz
+stimulus with a 1.25-second warm-up. Holley CAN Serial 2, Input #8
+(`0x1E21E002`) matched all 791 frames across the 13 active phases.
+Mean receive rates were 50.1–50.7 Hz, with median gaps of 19.8–20.0 ms.
+
+| Test phase | Observed Input #8 (N·m) | Matching frames | Mean rate |
+|---|---:|---:|---:|
+| Boost with A/C on | 1,249.12 | 60 / 60 | 50.1 Hz |
+| A/C on at higher RPM | −1.71 | 61 / 61 | 50.6 Hz |
+| Pumping loss exceeds gross power | −35.94 | 61 / 61 | 50.6 Hz |
+| Fuel cut with valid zero flow | −43.16 | 61 / 61 | 50.7 Hz |
+| Fuel-flow signal absent | Expected silence | 0 frames | — |
+| Fuel flow restored at cruise | 37.24 | 60 / 60 | 50.3 Hz |
+
 ### Power steering load regression
 
 ```bash

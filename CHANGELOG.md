@@ -3,6 +3,17 @@
 Add each new release above the previous entries under a heading such as
 `## v1.0.10`. GitHub Actions uses the matching section as the release notes.
 
+## v1.0.13
+
+- Added signed estimated crank torque in N·m on Holley CAN Serial 2,
+  Input #8 (`0x1E21E002`), at approximately 50 Hz. This uses the same
+  estimate as the lb-ft output on CAN Serial 1, Input #7.
+- The Raspberry Pi estimator-load test matched all 791 Input #8 frames
+  across the 13 active phases, with mean rates of 50.1–50.7 Hz. It verified
+  negative torque, silence when fuel flow expired, and recovery when
+  the fuel-flow signal returned. See the
+  [bench results](https://github.com/smaggard/E38_Holley_EFI_Gateway_Arduino/blob/main/bench/README.md#input-8-torque-in-nm-bench-results).
+
 ## v1.0.12
 
 - Split the firmware into separate Arduino source files for CAN I/O,
