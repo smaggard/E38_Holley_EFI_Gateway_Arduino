@@ -43,6 +43,7 @@ SCENARIO_LABELS = {
     "steering-load": "Power steering load",
     "transmission": "Transmission and locked-shift hold",
     "converter": "Converter slip and pressure",
+    "turbolamik": "TurboLamik Stream V2 and GM brake",
     "wheel-faults": "Wheel sensor faults",
     "rear-slip": "Rear-slip boundaries",
     "gm-recovery": "GM outside-air recovery",

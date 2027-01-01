@@ -16,8 +16,10 @@ struct CanSample
 
 // Decoded CAN values are owned by the firmware loop. Other tasks use dashboard snapshots.
 extern CanSample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+extern CanSample pedalPosition, engineCoolantF, estimatedEngineTorqueNm;
 extern CanSample converterSlip, converterPressure, transmissionTemperature, inputShaftSpeed;
 extern CanSample gmFuelLevelPercent, gmAcIndicator, gmAcHighSideKpa, gmSteeringRate;
+extern CanSample gmBrakeInitialTravel;
 extern bool transmissionTemperatureSeen;
 
 constexpr uint32_t GmFuelLevelMaxAgeMs = 1500;

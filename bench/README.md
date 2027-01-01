@@ -40,6 +40,7 @@ test, or `--stimulus-hz 5` to run the phased tests at 5 Hz.
 | `log-replay` | Replays the 112629 Holley log through a positive-fuel flat spot and a zero-fuel cut. Checks for changing crank torque, changing horsepower while fueled, zero hp during fuel cut, and continuous CAN output in both sections. |
 | `transmission` | Park, Neutral, Reverse, converter state, and the 500 ms torque-ratio hold after a locked shift |
 | `converter` | Lock at 5.0% slip, unlock at 5.01% despite positive pressure, and pressure fallback with stale slip |
+| `turbolamik` | Stream V2 frame payloads and timing, GM brake and idle flags, signed torque, fallback and recovery |
 | `wheel-faults` | Single-wheel invalid and reset flags, 10-bit count rollover, and axle-frame dropout. Checks that rear slip stays at 0% during a single-axle fault, goes silent after 500 ms with neither axle reporting, and resumes when the frames return. |
 | `rear-slip` | Continuous output when stopped, when the rear spins with the front stopped, above 100% at a crawl, on both sides of 5 MPH, and with equal or slower rear speeds. |
 | `steering-load` | Steering rate, pump flow versus RPM, invalid and missing steering, and unchanged boosted outputs |
@@ -198,6 +199,26 @@ remains at 100 Hz per GM wheel message. If the unexpected output rate tracks
 the stimulus rate, that points to an input-triggered transmit path. The
 report shows the mean receive rate, the first mismatch time, and the most
 common unexpected payloads.
+
+### TurboLamik Stream V2 and GM brake
+
+Run the TurboLamik scenario with a firmware build that has the
+Stream V2 bridge and the GM Brake Sensing Module mapping:
+
+```bash
+python3 bench/gateway_can_bench.py --scenario turbolamik
+```
+
+In Flask, select **TurboLamik Stream V2 and GM brake**. The Pi simulates
+Holley RPM, MAP, pedal position and coolant, as well as GM brake messages.
+It checks both 8-byte standard frames (`0x600` and `0x601`) on `can1`
+with the default RX base ID `0x600`. Each active phase must match the
+expected payload and pass the 47–54 Hz receive-rate check.
+
+The checks include all four brake/idle combinations, invalid and expired
+`0x0F1` brake data, signed torque, the `0x8000` torque fallback, and
+silence and recovery when pedal data is lost. Simulated ABS and ECM brake
+flags stay asserted to verify that only `0x0F1` drives the outgoing brake bit.
 
 ### Horsepower and torque calculation regression
 

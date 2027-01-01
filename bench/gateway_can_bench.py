@@ -37,6 +37,13 @@ MAP_ID = 0x1E071000
 BARO_ID = 0x1E081000
 FLEX_FUEL_ID = 0x1E4AD000
 FLEX_FUEL_PERCENT = 80
+PEDAL_POSITION_ID = 0x1E091000
+ENGINE_COOLANT_ID = 0x1E07D000
+GM_BRAKE_SENSING_ID = 0x0F1
+GM_BRAKE_PRESSURE_ID = 0x1E9
+GM_ECM_STATUS_ID = 0x0C9
+TURBOLAMIK_ENGINE_ID = 0x600
+TURBOLAMIK_STATUS_ID = 0x601
 POWER_OUTPUT_IDS = (0x1E21A001, 0x1E21E001)
 TORQUE_NM_OUTPUT_ID = 0x1E21E002
 NEWTON_METERS_PER_LB_FT = 1.3558179483
@@ -167,6 +174,29 @@ STEERING_LOAD_PHASES = (
     ("Steering frame absent", 36.4, 1670, 0, "absent", 27.47, 8.73),
     ("Steering frame invalid", 36.4, 1670, 180, "invalid", 27.47, 8.73),
 )
+# Each vector holds accelerator %, GM brake flags, engine profile and both expected payloads.
+# None omits the source or expects silence on the output, depending on the column.
+TURBOLAMIK_PHASES = (
+    ("Idle, foot brake released", 0, 0x00, "boost",
+     "1A E7 07 29 00 00 00 00", "04 E1 00 00 82 08 00 00"),
+    ("Idle, foot brake applied", 0, 0x02, "boost",
+     "1A E7 07 29 00 00 00 00", "04 E1 00 00 82 0C 00 00"),
+    ("Idle, applied brake marked invalid", 0, 0x03, "boost",
+     "1A E7 07 29 00 00 00 00", "04 E1 00 00 82 08 00 00"),
+    ("Part throttle, foot brake applied", 35, 0x02, "boost",
+     "1A E7 07 29 01 5E 00 00", "04 E1 00 00 82 04 00 00"),
+    ("Part throttle, brake sensing frame expires", 35, None, "boost",
+     "1A E7 07 29 01 5E 00 00", "04 E1 00 00 82 00 00 00"),
+    ("Part throttle, foot brake released", 35, 0x00, "boost",
+     "1A E7 07 29 01 5E 00 00", "04 E1 00 00 82 00 00 00"),
+    ("Fuel cut, negative torque and brake recovery", 0, 0x02, "cut",
+     "06 86 01 6C 00 00 00 00", "FF D5 00 00 82 0C 00 00"),
+    ("Fuel flow absent, TCU internal torque", 0, 0x02, "no-fuel",
+     "06 86 01 6C 00 00 00 00", "80 00 00 00 82 0C 00 00"),
+    ("Pedal signal absent", None, 0x00, "boost", None, None),
+    ("Pedal signal recovers", 0, 0x00, "boost",
+     "1A E7 07 29 00 00 00 00", "04 E1 00 00 82 08 00 00"),
+)
 SCENARIO_PHASE_COUNTS = {
     "status": len(STATUS_PHASES),
     "estimator-load": len(ESTIMATOR_LOAD_PHASES),
@@ -174,6 +204,7 @@ SCENARIO_PHASE_COUNTS = {
     "steering-load": len(STEERING_LOAD_PHASES),
     "transmission": len(TRANSMISSION_PHASES),
     "converter": len(CONVERTER_PHASES),
+    "turbolamik": len(TURBOLAMIK_PHASES),
     "wheel-faults": len(WHEEL_FAULT_PHASES),
     "rear-slip": len(SLIP_PHASES),
     "gm-recovery": len(AIR_PHASES),
@@ -769,6 +800,58 @@ def estimator_load_phases(checks):
     return phases
 
 
+def turbolamik_stimulus(stimulus_hz):
+    """Populate the additional inputs only during the TurboLamik scenario."""
+    # Assert the comparison sources throughout. Only the brake sensing module
+    # should affect the outgoing brake bit.
+    gm_inputs = (
+        (GM_BRAKE_SENSING_ID, bytes(4)),
+        (GM_BRAKE_PRESSURE_ID, b"\x40" + bytes(7)),
+        (GM_ECM_STATUS_ID, bytes(5) + b"\x01" + bytes(2)),
+    )
+    holley_inputs = ((PEDAL_POSITION_ID, holley_value(0, 23)),
+                     (ENGINE_COOLANT_ID, holley_value(194, 23)))
+    return [
+        (bus, can_id, 1 / stimulus_hz, 0.006 + index * 0.013,
+         lambda _, __, payload=payload: payload)
+        for bus, inputs in enumerate((gm_inputs, holley_inputs))
+        for index, (can_id, payload) in enumerate(inputs)
+    ]
+
+
+def turbolamik_phases(checks):
+    torque, power = map(holley_key, POWER_OUTPUT_IDS)
+    fuel_profiles = {"boost": (845.8, 921.30, 1208.11), "cut": (0, -31.83, 0),
+                     "no-fuel": (None, None, None)}
+    phases = []
+    for label, pedal, brake_flags, profile, engine_frame, status_frame in TURBOLAMIK_PHASES:
+        flow, lbft, hp = fuel_profiles[profile]
+        inputs = {
+            (0, GM_AC_INDICATOR_ID): bytes(8),
+            (0, GM_BRAKE_SENSING_ID): None if brake_flags is None else bytes([brake_flags, 0, 0, 0x40]),
+            holley_key(PEDAL_POSITION_ID): None if pedal is None else holley_value(pedal, 23),
+        }
+        if profile != "boost":
+            inputs.update({
+                holley_key(ENGINE_RPM_ID): holley_value(1670),
+                holley_key(MAP_ID): holley_value(36.4),
+                holley_key(BARO_ID): holley_value(98.5),
+                holley_key(FUEL_FLOW_ID): None if flow is None else holley_value(flow),
+            })
+        outputs = phase_checks(checks, {
+            torque: (lbft, 0.10), power: (hp, 0.05),
+            holley_key(HOLLEY_AC_INDICATOR_ID): (0, 0.001),
+        })
+        for can_id, frame, name in (
+            (TURBOLAMIK_ENGINE_ID, engine_frame, "RPM, MAP, pedal"),
+            (TURBOLAMIK_STATUS_ID, status_frame, "torque, coolant, flags"),
+        ):
+            payload = None if frame is None else bytes.fromhex(frame)
+            outputs[(1, can_id)] = Check(f"TurboLamik {can_id:03X} {name}", payload, expect_silence=payload is None)
+        phases.append(Phase(label, inputs, outputs, STATUS_SETTLE_SECONDS))
+    return phases
+
+
 def steering_stimulus(rate, stamp_hz, valid):
     flag = 0x40 if valid else 0xC0
     if rate == 0:
@@ -878,6 +961,8 @@ def build_phases(scenario, checks, phase_seconds, stimulus_hz):
         return transmission_phases(checks, stimulus_hz)
     if scenario == "converter":
         return converter_phases(checks)
+    if scenario == "turbolamik":
+        return turbolamik_phases(checks)
     if scenario == "wheel-faults":
         return wheel_fault_phases(checks, phase_seconds)
     if scenario == "rear-slip":
@@ -903,6 +988,8 @@ def run(gm_interface, holley_interface, duration, verbose, stimulus_hz=10.0, sce
     sent = [0, 0]
     drops = [0, 0]
     schedule = input_schedule(stimulus_hz)
+    if scenario == "turbolamik":
+        schedule.extend(turbolamik_stimulus(stimulus_hz))
     due = [item[3] for item in schedule]
     sequence = [0] * len(schedule)
     with ExitStack() as resources:

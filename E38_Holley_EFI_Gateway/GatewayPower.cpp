@@ -7,6 +7,7 @@
 #include "GatewayTiming.h"
 
 constexpr uint32_t HolleyEstimateIntervalMs = HolleyMinSendIntervalUs / 1000;
+CanSample estimatedEngineTorqueNm;
 
 static void setPowerPublicationState(PowerPublicationState state)
 {
@@ -89,6 +90,7 @@ void publishPowerEstimate(uint32_t now)
     discardHolleyOutput(HolleyEstimatedTorque);
     discardHolleyOutput(HolleyEstimatedTorqueNm);
     discardHolleyOutput(HolleyEstimatedPower);
+    estimatedEngineTorqueNm.valid = false;
     setPowerPublicationState(state);
     return;
   }
@@ -124,6 +126,7 @@ void publishPowerEstimate(uint32_t now)
 
   if (!std::isfinite(airflow) || !std::isfinite(netEngineHp) || !std::isfinite(engineTorque))
   {
+    estimatedEngineTorqueNm.valid = false;
     setPowerPublicationState(PowerPublicationState::InvalidEstimate);
     return;
   }
@@ -135,8 +138,14 @@ void publishPowerEstimate(uint32_t now)
   // Use the same signed torque estimate for both unit systems.
   const float engineTorqueNm = engineTorque / lbFtPerNewtonMeter;
   if (std::isfinite(engineTorqueNm))
+  {
+    estimatedEngineTorqueNm = {engineTorqueNm, now, true};
     queueHolleyFloat(HolleyEstimatedTorqueNm, engineTorqueNm);
+  }
   else
+  {
+    estimatedEngineTorqueNm.valid = false;
     discardHolleyOutput(HolleyEstimatedTorqueNm);
+  }
   setPowerPublicationState(PowerPublicationState::Sending);
 }

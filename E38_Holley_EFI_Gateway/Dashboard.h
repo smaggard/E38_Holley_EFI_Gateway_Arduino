@@ -42,6 +42,9 @@ enum DashboardPowerReading
   DashboardRollingMpgOutput,
   DashboardDistanceToEmpty,
   DashboardEstimatedTorqueNm,
+  DashboardGmBrakeInitialTravel,
+  DashboardGmBrakePressureDetected,
+  DashboardGmBrakeEcmDiscrete,
   DashboardReadingCount
 };
 

@@ -8,6 +8,7 @@
 #include "GatewaySignals.h"
 #include "GatewayTiming.h"
 #include "GatewayTransmission.h"
+#include "GatewayTurboLamik.h"
 #include "GatewayWheelSpeed.h"
 
 // Raspberry Pi can0 -> CAN1 (GM), can1 -> CAN2 (Holley).
@@ -17,7 +18,7 @@ constexpr int Can2Cs = 10;
 constexpr int Can2Sck = 12;
 constexpr int Can2Mosi = 11;
 constexpr int Can2Miso = 13;
-constexpr unsigned long HolleyRxBank0Mask = 0x1FF1B800UL;
+constexpr unsigned long HolleyRxBank0Mask = 0x1FF2B800UL;
 constexpr unsigned long HolleyRxBank1Mask = 0x1FFF3800UL;
 constexpr unsigned HolleyReceiveBatchSize = 4;
 constexpr unsigned long McpExtended = 0x80000000UL;
@@ -29,7 +30,9 @@ static uint32_t can1TxFailures = 0;
 static uint32_t can2TxFailures = 0;
 
 CanSample engineRpm, averageAfr, fuelFlow, manifoldPressure, barometricPressure, ethanolPercent;
+CanSample pedalPosition, engineCoolantF;
 CanSample gmFuelLevelPercent, gmAcIndicator, gmAcHighSideKpa, gmSteeringRate;
+CanSample gmBrakeInitialTravel;
 static CanSample gmSteeringAngle, fuelEconomy;
 
 bool setupCan1()
@@ -82,16 +85,18 @@ constexpr HolleyTelemetryChannel holleyTelemetry[] = {
   {HolleyTransmissionTemperature, DashboardTransmissionTemperature, &transmissionTemperature,
    PowerPublicationState::Waiting, -40, 215},
   {HolleyInputShaftSpeed, DashboardInputShaftSpeed, &inputShaftSpeed,
-   PowerPublicationState::Waiting, 0, 20000}
+   PowerPublicationState::Waiting, 0, 20000},
+  {HolleyPedalPosition, DashboardReadingCount, &pedalPosition, PowerPublicationState::Waiting, 0, 100},
+  {HolleyEngineCoolant, DashboardReadingCount, &engineCoolantF, PowerPublicationState::Waiting, -40, 260}
 };
 
 // The MCP2515 shares each mask across a bank. Keep the sender serial open
 // and minimize extra matches against the HP/Dominator V6 message list.
 constexpr unsigned long holleyFilterIds[] = {
-  HolleyRpm & HolleyRxBank0Mask,                  // RPM, AFR, fuel economy, fuel flow, Baro
-  HolleyGear & HolleyRxBank0Mask,                 // Gear and transmission temperature
-  HolleyMap & HolleyRxBank1Mask,                  // MAP and MAT
-  HolleyFlexFuel & HolleyRxBank1Mask,             // Flex Fuel
+  HolleyRpm & HolleyRxBank0Mask,                  // RPM, fuel economy, fuel flow, Baro, PPS
+  HolleyFlexFuel & HolleyRxBank0Mask,             // Flex Fuel, gear and transmission temperature
+  HolleyAfrAverage & HolleyRxBank1Mask,          // Average AFR
+  HolleyMap & HolleyRxBank1Mask,                  // MAP, MAT and coolant temperature
   HolleyConverterSlip & HolleyRxBank1Mask,        // Converter slip and input shaft speed
   HolleyConverterPressure & HolleyRxBank1Mask     // Converter pressure and Park
 };
@@ -189,17 +194,46 @@ void queueHolleyFloat(unsigned long id, float value)
   }
 }
 
+static byte sendCan2Frame(unsigned long id, bool extended, byte length, byte *data)
+{
+  const byte result = can2.sendMsgBuf(id, extended, length, data);
+  if (result != CAN_OK)
+    ++can2TxFailures;
+  portENTER_CRITICAL(&dashboardLock);
+  switch (result)
+  {
+    case CAN_OK: ++dashboard.can2Ok; break;
+    case CAN_SENDMSGTIMEOUT: ++dashboard.can2Pending; break;
+    case CAN_GETTXBFTIMEOUT: ++dashboard.can2NoBuffer; break;
+    default: ++dashboard.can2Other; break;
+  }
+  portEXIT_CRITICAL(&dashboardLock);
+  return result;
+}
+
 bool serviceHolleyOutput()
 {
   // Send at most one frame per loop so both receive paths get serviced
   // between transmit attempts, even when several channels become due.
   constexpr unsigned outputCount = sizeof(holleyOutputs) / sizeof(holleyOutputs[0]);
+  constexpr unsigned slotCount = outputCount + GatewayTurboLamik::FrameCount;
   static unsigned next = 0;
-  for (unsigned scanned = 0; scanned < outputCount; ++scanned)
+  for (unsigned scanned = 0; scanned < slotCount; ++scanned)
   {
-    HolleyOutput &output = holleyOutputs[next];
-    next = (next + 1) % outputCount;
+    const unsigned slot = next;
+    next = (next + 1) % slotCount;
     const uint32_t now = micros();
+    if (slot >= outputCount)
+    {
+      const unsigned index = slot - outputCount;
+      byte data[8]{};
+      if (!GatewayTurboLamik::prepareFrame(index, now, data))
+        continue;
+      sendCan2Frame(GatewayTurboLamik::BaseRxId + index, false, sizeof(data), data);
+      return true;
+    }
+
+    HolleyOutput &output = holleyOutputs[slot];
     if (!output.pending)
       continue;
     if (output.repeatTimeoutUs && now - output.updatedUs > output.repeatTimeoutUs)
@@ -229,18 +263,7 @@ bool serviceHolleyOutput()
       static_cast<byte>(bits)
     };
 
-    const byte result = can2.sendMsgBuf(output.id, 1, sizeof(data), data);
-    if (result != CAN_OK)
-      ++can2TxFailures;
-    portENTER_CRITICAL(&dashboardLock);
-    switch (result)
-    {
-      case CAN_OK: ++dashboard.can2Ok; break;
-      case CAN_SENDMSGTIMEOUT: ++dashboard.can2Pending; break;
-      case CAN_GETTXBFTIMEOUT: ++dashboard.can2NoBuffer; break;
-      default: ++dashboard.can2Other; break;
-    }
-    portEXIT_CRITICAL(&dashboardLock);
+    const byte result = sendCan2Frame(output.id, true, sizeof(data), data);
     recordParameter(output.dashboardIndex, value, data, sizeof(data), result);
     return true;
   }
@@ -254,6 +277,26 @@ void discardHolleyOutput(unsigned long id)
       output.pending = false;
 }
 
+static void recordGmBrake(unsigned dashboardIndex, const byte *data, byte length,
+                          unsigned byteIndex, byte appliedMask, byte invalidMask,
+                          CanSample *sample = nullptr)
+{
+  if (length <= byteIndex)
+  {
+    if (sample)
+      sample->valid = false;
+    recordParameter(dashboardIndex, 0, data, length, DashboardBadLength);
+    return;
+  }
+
+  const byte flags = data[byteIndex];
+  const float applied = (flags & appliedMask) != 0;
+  const bool valid = (flags & invalidMask) == 0;
+  if (sample)
+    *sample = {applied, millis(), valid};
+  recordParameter(dashboardIndex, applied, data, length, valid ? DashboardSampleOk : DashboardBadStatus);
+}
+
 static void translateGmFrame(const twai_message_t &frame)
 {
   if (frame.extd || frame.rtr || frame.data_length_code > sizeof(frame.data))
@@ -263,6 +306,15 @@ static void translateGmFrame(const twai_message_t &frame)
   const byte length = frame.data_length_code;
   switch (frame.identifier)
   {
+    case GmBrakeApplyStatus:
+      recordGmBrake(DashboardGmBrakeInitialTravel, data, length, 0, 0x02, 0x01, &gmBrakeInitialTravel);
+      break;
+    case GmChassisStatus1:
+      recordGmBrake(DashboardGmBrakePressureDetected, data, length, 0, 0x40, 0x80);
+      break;
+    case GmEngineStatus1:
+      recordGmBrake(DashboardGmBrakeEcmDiscrete, data, length, 5, 0x01, 0x02);
+      break;
     case GmDrivenWheels:
     case GmNonDrivenWheels:
       if (length == 8)
@@ -363,7 +415,8 @@ static void recordHolleyTelemetry(unsigned long id, float value, const byte *dat
     else if (!finite || value < channel.minimum || value > channel.maximum)
       result = DashboardBadValue;
 
-    recordParameter(channel.dashboardIndex, finite ? value : 0.0f, data, length, result);
+    if (channel.dashboardIndex < DashboardReadingCount)
+      recordParameter(channel.dashboardIndex, finite ? value : 0.0f, data, length, result);
     if (channel.sample)
     {
       channel.sample->valid = result == DashboardSampleOk;

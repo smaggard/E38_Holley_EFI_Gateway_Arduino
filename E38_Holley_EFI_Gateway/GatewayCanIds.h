@@ -5,6 +5,9 @@
 constexpr uint32_t GmDrivenWheels = 0x0C1;
 constexpr uint32_t GmNonDrivenWheels = 0x0C5;
 constexpr uint32_t GmEngineStatus5 = 0x4D1;
+constexpr uint32_t GmEngineStatus1 = 0x0C9;
+constexpr uint32_t GmBrakeApplyStatus = 0x0F1;
+constexpr uint32_t GmChassisStatus1 = 0x1E9;
 constexpr uint32_t GmEngineStatus2 = 0x3D1;
 constexpr uint32_t GmEngineStatus3 = 0x3F9;
 constexpr uint32_t GmSteeringWheelAngle = 0x1E5;
@@ -37,6 +40,8 @@ constexpr unsigned long HolleyDistanceToEmpty = 0x1E21A002UL; // CAN Serial 2, I
 constexpr unsigned long HolleyEstimatedTorqueNm = 0x1E21E002UL; // CAN Serial 2, Input #8, N·m
 // Engine and TCU telemetry consumed by the gateway on CAN2.
 constexpr unsigned long HolleyRpm = 0x1E005000UL;
+constexpr unsigned long HolleyPedalPosition = 0x1E091000UL;
+constexpr unsigned long HolleyEngineCoolant = 0x1E07D000UL;
 constexpr unsigned long HolleyAfrAverage = 0x1E021000UL;
 constexpr unsigned long HolleyFuelEconomy = 0x1E041000UL;
 constexpr unsigned long HolleyFuelFlow = 0x1E045000UL;
