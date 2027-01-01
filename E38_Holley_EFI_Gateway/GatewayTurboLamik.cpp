@@ -7,7 +7,6 @@ namespace GatewayTurboLamik
 {
 constexpr uint32_t FrameIntervalUs = 20000;
 constexpr uint16_t UseInternalTorque = 0x8000;
-constexpr uint8_t BrakePedalActive = 1U << 2;
 constexpr uint8_t IdleActive = 1U << 3;
 
 static void putBigEndian(uint8_t *data, uint16_t value)

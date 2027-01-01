@@ -45,6 +45,7 @@ enum DashboardPowerReading
   DashboardGmBrakeInitialTravel,
   DashboardGmBrakePressureDetected,
   DashboardGmBrakeEcmDiscrete,
+  DashboardTurboLamikBrakeOutput,
   DashboardReadingCount
 };
 

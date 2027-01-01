@@ -229,7 +229,10 @@ bool serviceHolleyOutput()
       byte data[8]{};
       if (!GatewayTurboLamik::prepareFrame(index, now, data))
         continue;
-      sendCan2Frame(GatewayTurboLamik::BaseRxId + index, false, sizeof(data), data);
+      const byte result = sendCan2Frame(GatewayTurboLamik::BaseRxId + index, false, sizeof(data), data);
+      if (index == 1)
+        recordParameter(DashboardTurboLamikBrakeOutput, (data[5] & GatewayTurboLamik::BrakePedalActive) != 0,
+                        data, sizeof(data), result);
       return true;
     }
 

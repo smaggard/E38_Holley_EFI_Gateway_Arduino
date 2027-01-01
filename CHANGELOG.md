@@ -3,6 +3,18 @@
 Add each new release above the previous entries under a heading such as
 `## v1.0.10`. GitHub Actions uses the matching section as the release notes.
 
+## v1.0.14
+
+- Added TurboLamik Stream V2 RX on the Holley bus with standard CAN IDs
+  `0x600` and `0x601` at the default base address. The gateway forwards
+  RPM, MAP, accelerator position, signed torque and coolant.
+- TurboLamik's brake flag follows valid GM Brake Sensing Module data
+  (`0x0F1`), and Idle Active follows zero accelerator position. The
+  dashboard compares the brake inputs with the outgoing TurboLamik flag.
+- All 64 checks passed in the 21.25-second Raspberry Pi TurboLamik bench
+  run, including brake and idle flags, invalid and expired brake data,
+  signed torque, the internal-torque fallback, and pedal-loss recovery.
+
 ## v1.0.13
 
 - Added signed estimated crank torque in N·m on Holley CAN Serial 2,

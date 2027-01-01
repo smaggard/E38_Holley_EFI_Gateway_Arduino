@@ -49,7 +49,7 @@ th{color:#aebbc9;font-size:13px}td code{font-size:12px}.fresh{color:#75ddba}
 <tbody id="gm"></tbody></table></div>
 <h2>GM brake pedal diagnostics</h2>
 <div class="scroll"><table><thead><tr><th>Signal</th><th>Pedal</th><th>CAN ID</th>
-<th>Received bytes</th><th>Age</th><th>Frames</th><th>Status</th></tr></thead>
+<th>CAN bytes</th><th>Age</th><th>Frames</th><th>Status</th></tr></thead>
 <tbody id="gmBrake"></tbody></table></div>
 <h2>Holley CAN2 to GM CAN1</h2>
 <div class="scroll"><table><thead><tr><th>Parameter</th><th>Value</th><th>CAN IDs</th>
@@ -120,8 +120,10 @@ const labels=[
  ['Estimated crank torque','N·m','0x1E21E002'],
  ['Brake sensing module · initial travel (TCU source)','','0x0F1'],
  ['ABS module · driver pressure detected','','0x1E9'],
- ['Factory ECM · discrete brake input','','0x0C9']];
-const gmBrakeIndices=[33,34,35];
+ ['Factory ECM · discrete brake input','','0x0C9'],
+ ['TurboLamik brake flag (TX)','','RX base + 1']];
+const turboBrakeIndex=36;
+const gmBrakeIndices=[33,34,35,turboBrakeIndex];
 function row(r,i){
  const [label,unit,ids]=labels[i],seen=r.count>0;
  let value=seen?r.value.toFixed(2)+' '+unit:'Waiting';
@@ -130,12 +132,16 @@ function row(r,i){
  const bytes=seen?r.data.map(b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' '):'—';
  let result='Received';
  if(i===10)result='Calculated';
- if(i<6||i===11||i===12||(i>=23&&i<28)||(i>=30&&i<33))result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
+ if(i<6||i===11||i===12||(i>=23&&i<28)||(i>=30&&i<33)||i===turboBrakeIndex)result=r.result===0?'Completed':r.result===7?'Pending at timeout':r.result===6?'No TX buffer':'Error '+r.result;
  if(i===8)result=r.result===0?'Queued':'Queue error '+r.result;
  const telemetry=i===9||(i>=13&&i<23)||i===28;
  const gmBrake=gmBrakeIndices.includes(i);
  const freshnessLimit=gmBrake?500:i===21?1500:i===28?1000:i>=29?3000:i>=13?500:3000;
- if(gmBrake&&seen){
+ if(i===turboBrakeIndex&&seen){
+  value=r.age>freshnessLimit?'—':(r.value?'Set':'Clear');
+  if(r.age>freshnessLimit)result='Stale';
+ }
+ else if(gmBrake&&seen){
   if(r.age>freshnessLimit)result='Stale';
   else if(r.result===1)result='Unexpected frame length';
   else if(r.result!==0)result='Invalid';

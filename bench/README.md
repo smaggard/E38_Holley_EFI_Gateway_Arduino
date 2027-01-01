@@ -220,6 +220,26 @@ The checks include all four brake/idle combinations, invalid and expired
 silence and recovery when pedal data is lost. Simulated ABS and ECM brake
 flags stay asserted to verify that only `0x0F1` drives the outgoing brake bit.
 
+#### v1.0.14 TurboLamik hardware bench results
+
+The Raspberry Pi `turbolamik` run passed all 64 checks across 10 phases.
+The 21.25-second run used 10 Hz non-wheel stimulus and a 1.25-second
+warm-up. Both TurboLamik frames averaged 48.3–48.7 Hz across the active
+phases, within the bench's 47–54 Hz acceptance range.
+
+| Bench condition | `0x601` byte 5 (zero-based) | Result |
+|---|---:|---|
+| Idle, brake released | `08` | PASS |
+| Idle, brake applied | `0C` | PASS |
+| Idle, applied brake marked invalid | `08` | PASS |
+| Part throttle, brake applied | `04` | PASS |
+| Part throttle, brake released or expired | `00` | PASS |
+
+The run also verified −43 N·m during fuel cut, the `0x8000` internal-torque
+fallback when fuel flow was absent, and silence on both frames until pedal
+data returned. All four GM outputs matched, with mean rates of 80.0 Hz
+(`0x0F9`), 39.9 Hz (`0x1F5`), 2.0 Hz (`0x4C9`), and 1.0 Hz (`0x77F`).
+
 ### Horsepower and torque calculation regression
 
 ```bash
